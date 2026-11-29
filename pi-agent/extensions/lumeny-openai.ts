@@ -166,6 +166,8 @@ export default async function lumenyOpenAI(pi: ExtensionAPI) {
     apiKey,
     models: openaiIds.map((id) => ({
       id,
+      // Send strict: false for ordinary tools so this route preserves optional arguments.
+      ...(id === "gpt-6.2-astra" ? { compat: { supportsStrictMode: true } } : {}),
       name: modelName(id),
       reasoning: true,
       input: ["text", "image"],
