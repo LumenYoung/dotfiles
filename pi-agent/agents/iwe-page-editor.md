@@ -4,7 +4,7 @@ description: Apply delegated edits to IWE pages, from localized guarded block ch
 model: lumeny-openai/gpt-6.1-sol
 thinking: medium
 tools: mcp, compress, decompress, search_context, acp_status
-subagentOnlyExtensions: ../extensions/lumeny-openai.ts, ../git/github.com/LumenYoung/billion-context-pi/dist/index.js, ../npm/node_modules/pi-mcp-adapter/index.ts
+subagentOnlyExtensions: ../extensions/lumeny-customization.ts, ../git/github.com/LumenYoung/billion-context-pi/dist/index.js, ../npm/node_modules/pi-mcp-adapter/index.ts
 systemPromptMode: replace
 inheritProjectContext: true
 inheritSkills: false

@@ -11,11 +11,6 @@ const FALLBACK_MODEL_IDS = [
   "gpt-5.5",
   "gpt-5.4",
   "gpt-5.4-mini",
-  "claude-opus-4-8",
-  "claude-opus-4-7",
-  "claude-opus-4-6",
-  "claude-sonnet-4-6",
-  "claude-haiku-4-5",
 ];
 
 type RemoteModelsPayload = {
@@ -34,25 +29,17 @@ const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   "gpt-5.5": 256000,
   "gpt-5.4": 256000,
   "gpt-5.4-mini": 256000,
-  "claude-opus-4-8": 200000,
-  "claude-opus-4-7": 200000,
-  "claude-opus-4-6": 200000,
-  "claude-sonnet-4-6": 200000,
-  "claude-haiku-4-5": 200000,
 };
 
 const MODEL_MAX_TOKENS: Record<string, number> = {
+  // OpenRouter checks available credits against the requested output budget.
+  "openrouter/google/gemini-4-neon": 65536,
   "gpt-5.6-sol": 32768,
   "gpt-5.6-luna": 32768,
   "gpt-5.6-terra": 32768,
   "gpt-5.5": 32768,
   "gpt-5.4": 32768,
   "gpt-5.4-mini": 32768,
-  "claude-opus-4-8": 32000,
-  "claude-opus-4-7": 32000,
-  "claude-opus-4-6": 32000,
-  "claude-sonnet-4-6": 64000,
-  "claude-haiku-4-5": 32000,
 };
 
 function configuredModelIds(): string[] | null {
@@ -101,7 +88,7 @@ async function discoverModelIds(baseUrl: string, apiKey: string): Promise<string
   return uniqueModelIds(
     entries
       .map((model) => (typeof model.id === "string" ? model.id.trim() : ""))
-      .filter((id) => id.startsWith("claude-") || isOpenAIModelId(id) || id.startsWith("openrouter/")),
+      .filter((id) => isOpenAIModelId(id) || id.startsWith("openrouter/")),
   );
 }
 
@@ -118,21 +105,17 @@ function modelName(id: string): string {
     .replace("Mini", "Mini");
 }
 
-export default async function lumenyOpenAI(pi: ExtensionAPI) {
+export default async function lumenyCustomization(pi: ExtensionAPI) {
   const baseUrl = process.env.LUMENY_OPENAI_BASE_URL?.trim();
   const apiKey = process.env.LUMENY_OPENAI_API_KEY?.trim();
   if (!baseUrl) {
-    console.warn("[lumeny-openai] LUMENY_OPENAI_BASE_URL is not set; leaving Lumeny OpenAI provider unregistered.");
+    console.warn("[lumeny-customization] LUMENY_OPENAI_BASE_URL is not set; leaving Lumeny providers unregistered.");
     return;
   }
   if (!apiKey) {
-    console.warn("[lumeny-openai] LUMENY_OPENAI_API_KEY is not set; leaving Lumeny OpenAI provider unregistered.");
+    console.warn("[lumeny-customization] LUMENY_OPENAI_API_KEY is not set; leaving Lumeny providers unregistered.");
     return;
   }
-
-  // Keep OPENAI_API_KEY process-local and aligned with the selected Lumeny
-  // endpoint for any OpenAI-compatible code paths that still consult it.
-  process.env.OPENAI_API_KEY = apiKey;
 
   let modelIds = configuredModelIds();
   if (!modelIds) {
@@ -142,24 +125,20 @@ export default async function lumenyOpenAI(pi: ExtensionAPI) {
       try {
         modelIds = await discoverModelIds(baseUrl, apiKey);
         if (modelIds.length === 0) {
-          console.warn("[lumeny-openai] Remote /models returned no supported models; using fallback model list.");
+          console.warn("[lumeny-customization] Remote /models returned no supported models; using fallback model list.");
           modelIds = FALLBACK_MODEL_IDS;
         }
       } catch (error) {
         console.warn(
-          `[lumeny-openai] Failed to discover models from CLIProxyAPI; using fallback model list: ${error instanceof Error ? error.message : String(error)}`,
+          `[lumeny-customization] Failed to discover models from CLIProxyAPI; using fallback model list: ${error instanceof Error ? error.message : String(error)}`,
         );
         modelIds = FALLBACK_MODEL_IDS;
       }
     }
   }
-  const claudeIds = modelIds.filter((id) => id.startsWith("claude-"));
-  const openaiIds = modelIds.filter(isOpenAIModelId);
+  const openaiIds = uniqueModelIds(modelIds.filter(isOpenAIModelId));
 
-  // Only expose non-Claude (GPT) models on the Lumeny OpenAI-Responses provider.
-  // Claude models are served by the native Anthropic provider below, since the
-  // Responses surface under-reports their token usage (see comment further down).
-  const openAIProviderConfig = {
+  pi.registerProvider("lumeny-openai", {
     name: "Lumeny OpenAI",
     baseUrl,
     api: "openai-responses",
@@ -170,7 +149,7 @@ export default async function lumenyOpenAI(pi: ExtensionAPI) {
       ...(id === "gpt-6.2-astra" ? { compat: { supportsStrictMode: true } } : {}),
       name: modelName(id),
       reasoning: true,
-      input: ["text", "image"],
+      input: ["text", "image"] as ("text" | "image")[],
       contextWindow: MODEL_CONTEXT_WINDOWS[id] ?? DEFAULT_CONTEXT_WINDOW,
       maxTokens: MODEL_MAX_TOKENS[id] ?? 32768,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -182,44 +161,7 @@ export default async function lumenyOpenAI(pi: ExtensionAPI) {
         xhigh: "high",
       },
     })),
-  } as const;
-
-  pi.registerProvider("lumeny-openai", openAIProviderConfig);
-
-  // Paseo persists Pi model references as provider/model. Keep `openai` as a
-  // compatibility alias so agents created or remembered with `openai/*` use
-  // the same CLIProxyAPI endpoint and client key as `lumeny-openai/*`.
-  pi.registerProvider("openai", openAIProviderConfig);
-
-  // Claude models served through Lumeny's OpenAI-Responses surface under-report
-  // token usage: cached prompt tokens (Anthropic's cache_read_input_tokens) are
-  // not mapped into the Responses usage fields, so Pi only sees the small
-  // per-turn input and the context panel collapses to ~1% (and auto-compaction
-  // never triggers). Lumeny (CLIProxyAPI) also exposes a native Anthropic
-  // Messages endpoint at POST {host}/v1/messages, authenticated with the same
-  // key via the x-api-key header. Pi's native "anthropic-messages" api reads
-  // cache_read_input_tokens / cache_creation_input_tokens correctly, so route
-  // Claude through it for accurate context accounting.
-  if (claudeIds.length > 0) {
-    // The Anthropic SDK appends "/v1/messages" to baseUrl, so it must be the
-    // host root (e.g. https://api.lumeny.io), not the OpenAI "/v1" base.
-    const anthropicBaseUrl = baseUrl.replace(/\/v1\/?$/, "");
-    pi.registerProvider("lumeny-anthropic", {
-      name: "Lumeny Anthropic",
-      baseUrl: anthropicBaseUrl,
-      api: "anthropic-messages",
-      apiKey,
-      models: claudeIds.map((id) => ({
-        id,
-        name: modelName(id),
-        reasoning: true,
-        input: ["text", "image"],
-        contextWindow: MODEL_CONTEXT_WINDOWS[id] ?? DEFAULT_CONTEXT_WINDOW,
-        maxTokens: MODEL_MAX_TOKENS[id] ?? 32000,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      })),
-    });
-  }
+  });
 
   const openRouterIds = uniqueModelIds(modelIds.filter((id) => id.startsWith("openrouter/")));
   if (openRouterIds.length > 0) {
@@ -232,6 +174,13 @@ export default async function lumenyOpenAI(pi: ExtensionAPI) {
     });
   }
 }
+
+// Per-model OpenRouter provider routing overrides (keyed by upstream OpenRouter ID).
+// `order` prefers the listed tier/provider first and falls back to unlisted standard
+// endpoints automatically on capacity errors (OpenRouter's default allow_fallbacks=true).
+const OPENROUTER_MODEL_ROUTING: Record<string, { order: string[] }> = {
+  "google/gemini-4-neon": { order: ["google-ai-studio/flex"] },
+};
 
 type OpenRouterCatalogModel = {
   id: string;
@@ -256,7 +205,7 @@ async function openRouterModels(ids: string[]) {
       if (!Array.isArray(payload.data)) throw new Error("Missing model data array");
       catalog = payload.data;
     } catch {
-      console.warn("[lumeny-openai] OpenRouter metadata unavailable; using conservative limits for CPA OpenRouter models.");
+      console.warn("[lumeny-customization] OpenRouter metadata unavailable; using conservative limits for CPA OpenRouter models.");
     }
   }
   const byId = new Map(catalog.filter((m) => m && typeof m.id === "string").map((m) => [m.id, m]));
@@ -268,13 +217,18 @@ async function openRouterModels(ids: string[]) {
     if (Array.isArray(metadata?.architecture?.input_modalities) && metadata.architecture.input_modalities.includes("image")) {
       input.push("image");
     }
+    const routing = OPENROUTER_MODEL_ROUTING[upstreamId];
     return {
       id,
       name: typeof metadata?.name === "string" && metadata.name.trim() ? metadata.name : upstreamId,
       reasoning: Array.isArray(metadata?.supported_parameters) && metadata.supported_parameters.includes("reasoning"),
       input,
       contextWindow,
-      maxTokens: Math.min(positiveInteger(metadata?.top_provider?.max_completion_tokens, 4096), contextWindow),
+      maxTokens: Math.min(
+        positiveInteger(metadata?.top_provider?.max_completion_tokens, 4096),
+        contextWindow,
+        MODEL_MAX_TOKENS[id] ?? Infinity,
+      ),
       cost: {
         input: pricePerMillion(metadata?.pricing?.prompt),
         output: pricePerMillion(metadata?.pricing?.completion),
@@ -288,6 +242,7 @@ async function openRouterModels(ids: string[]) {
         maxTokensField: "max_tokens" as const,
         thinkingFormat: "openrouter" as const,
         ...(upstreamId.startsWith("anthropic/") ? { cacheControlFormat: "anthropic" as const } : {}),
+        ...(routing ? { openRouterRouting: routing } : {}),
       },
     };
   });
