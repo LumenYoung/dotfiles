@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import lumenyOpenAI from "../extensions/lumeny-openai.ts";
+import lumenyOpenAI from "../extensions/lumeny-customization.ts";
 
 for (const offlineFallback of [false, true]) {
   test(`provider preserves model limits with ${offlineFallback ? "offline fallback" : "configured model IDs"}`, async (t) => {
@@ -22,23 +22,15 @@ for (const offlineFallback of [false, true]) {
     const providers = new Map();
     await lumenyOpenAI({ registerProvider: (name, config) => providers.set(name, config) });
 
-    for (const name of ["lumeny-openai", "openai"]) {
-      const models = new Map(providers.get(name).models.map((model) => [model.id, model]));
-      assert.equal(models.get("gpt-6.1-sol").contextWindow, 500000, `${name}/gpt-6.1-sol`);
-      assert.equal(models.get("gpt-6.1-sol").maxTokens, 32768);
-      for (const id of ["gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", ...(offlineFallback ? [] : ["gpt-future-test"])]) {
-        assert.equal(models.get(id).contextWindow, 256000, `${name}/${id}`);
-        assert.equal(models.get(id).maxTokens, 32768);
-      }
-      assert.equal(models.get("gpt-6-astra").contextWindow, 260000);
+    const models = new Map(providers.get("lumeny-openai").models.map((model) => [model.id, model]));
+    assert.equal(models.get("gpt-6.1-sol").contextWindow, 500000);
+    assert.equal(models.get("gpt-6.1-sol").maxTokens, 32768);
+    for (const id of ["gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", ...(offlineFallback ? [] : ["gpt-future-test"])]) {
+      assert.equal(models.get(id).contextWindow, 256000, id);
+      assert.equal(models.get(id).maxTokens, 32768);
     }
-    assert.equal(providers.has("lumeny-openrouter"), false);
-    const claude = new Map(providers.get("lumeny-anthropic").models.map((model) => [model.id, model]));
-    assert.equal(claude.get("claude-opus-4-8").contextWindow, 200000);
-    if (!offlineFallback) {
-      assert.equal(claude.get("claude-future-test").contextWindow, 256000);
-      assert.equal(claude.get("claude-future-test").maxTokens, 32000);
-    }
+    assert.equal(models.get("gpt-6-astra").contextWindow, 260000);
+    assert.deepEqual([...providers.keys()], ["lumeny-openai"]);
   });
 }
 
@@ -125,9 +117,28 @@ test("discovers CPA OpenRouter aliases and uses public metadata without leaking 
   assert.deepEqual(claude.input, ["text"]);
   assert.equal(claude.reasoning, false);
   assert.equal(providers.get("lumeny-openai").api, "openai-responses");
-  assert.equal(providers.get("openai"), providers.get("lumeny-openai"));
-  assert.deepEqual(providers.get("lumeny-anthropic").models.map((m) => m.id), ["claude-opus-4-8"]);
+  assert.equal(providers.has("google-antigravity"), false);
   assert.equal(calls.length, 2);
+});
+
+test("Antigravity uses Pi's original provider ID and CPA's exact account model IDs", async (t) => {
+  setEnvironment(t);
+  const ids = ["gemini-4-neon-xhigh", "gpt-oss-120b-medium", "claude-opus-5-5-high"];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(url, "https://cpa.example/v1/models");
+    return Response.json({ data: [
+      ...[...ids, ids[0]].map(id => ({ id, owned_by: "antigravity" })),
+      { id: "gemini-other", owned_by: "google" },
+    ] });
+  });
+  const providers = await registeredProviders();
+  const agy = providers.get("google-antigravity");
+  assert.deepEqual(agy.models.map(m => m.id), ids);
+  assert.equal(agy.baseUrl, "https://cpa.example/v1");
+  assert.equal(agy.apiKey, "cpa-test-key");
+  assert.equal(agy.api, "openai-completions");
+  assert.deepEqual(providers.get("lumeny-openai").models, []);
+  assert.equal(providers.has("lumeny-openrouter"), false);
 });
 
 test("OpenRouter-only discovery does not inject fallback GPT or Claude models", async (t) => {

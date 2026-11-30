@@ -71,7 +71,7 @@ function uniqueModelIds(ids: string[]): string[] {
   return result;
 }
 
-async function discoverModelIds(baseUrl: string, apiKey: string): Promise<string[]> {
+async function discoverModelIds(baseUrl: string, apiKey: string) {
   const modelsUrl = `${baseUrl.replace(/\/+$/, "")}/models`;
   const timeoutMs = Number(process.env.LUMENY_OPENAI_MODEL_DISCOVERY_TIMEOUT_MS ?? "5000");
   const response = await fetch(modelsUrl, {
@@ -85,11 +85,15 @@ async function discoverModelIds(baseUrl: string, apiKey: string): Promise<string
 
   const payload = (await response.json()) as RemoteModelsPayload;
   const entries = payload.data ?? payload.models ?? [];
-  return uniqueModelIds(
-    entries
-      .map((model) => (typeof model.id === "string" ? model.id.trim() : ""))
-      .filter((id) => isOpenAIModelId(id) || id.startsWith("openrouter/")),
-  );
+  const modelIds = new Set<string>();
+  const antigravityIds = new Set<string>();
+  for (const model of entries) {
+    const id = typeof model.id === "string" ? model.id.trim() : "";
+    if (!id) continue;
+    if (model.owned_by === "antigravity") antigravityIds.add(id);
+    else if (isOpenAIModelId(id) || id.startsWith("openrouter/")) modelIds.add(id);
+  }
+  return { modelIds: [...modelIds], antigravityIds: [...antigravityIds] };
 }
 
 function modelName(id: string): string {
@@ -118,13 +122,14 @@ export default async function lumenyCustomization(pi: ExtensionAPI) {
   }
 
   let modelIds = configuredModelIds();
+  let antigravityIds: string[] = [];
   if (!modelIds) {
     if (isTruthyEnv(process.env.PI_OFFLINE)) {
       modelIds = FALLBACK_MODEL_IDS;
     } else {
       try {
-        modelIds = await discoverModelIds(baseUrl, apiKey);
-        if (modelIds.length === 0) {
+        ({ modelIds, antigravityIds } = await discoverModelIds(baseUrl, apiKey));
+        if (modelIds.length === 0 && antigravityIds.length === 0) {
           console.warn("[lumeny-customization] Remote /models returned no supported models; using fallback model list.");
           modelIds = FALLBACK_MODEL_IDS;
         }
@@ -162,6 +167,26 @@ export default async function lumenyCustomization(pi: ExtensionAPI) {
       },
     })),
   });
+
+  if (antigravityIds.length > 0) {
+    pi.registerProvider("google-antigravity", {
+      name: "Google Antigravity (via CPA)",
+      baseUrl,
+      apiKey,
+      api: "openai-completions",
+      models: antigravityIds.map((id) => ({
+        id,
+        name: id,
+        // Antigravity documents up to 512K for Neon, below CPA's generic catalog limit.
+        contextWindow: id === "gemini-4-neon-xhigh" ? 512000 : 32768,
+        maxTokens: id === "gemini-4-neon-xhigh" ? 65536 : 4096,
+        reasoning: /-(high|xhigh|medium|thinking)$/.test(id),
+        input: id.startsWith("gemini-") || id.startsWith("claude-") ? ["text", "image"] : ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        compat: { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens" },
+      })),
+    });
+  }
 
   const openRouterIds = uniqueModelIds(modelIds.filter((id) => id.startsWith("openrouter/")));
   if (openRouterIds.length > 0) {
