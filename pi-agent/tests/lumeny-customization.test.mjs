@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import lumenyOpenAI from "../extensions/lumeny-customization.ts";
+import lumenyCustomization from "../extensions/lumeny-customization.ts";
 
 for (const offlineFallback of [false, true]) {
   test(`provider preserves model limits with ${offlineFallback ? "offline fallback" : "configured model IDs"}`, async (t) => {
@@ -20,7 +20,7 @@ for (const offlineFallback of [false, true]) {
     t.mock.method(globalThis, "fetch", async () => assert.fail("Network forbidden in provider metadata test"));
     Object.assign(process.env, env);
     const providers = new Map();
-    await lumenyOpenAI({ registerProvider: (name, config) => providers.set(name, config) });
+    await lumenyCustomization({ registerProvider: (name, config) => providers.set(name, config) });
 
     const models = new Map(providers.get("lumeny-openai").models.map((model) => [model.id, model]));
     assert.equal(models.get("gpt-6.1-sol").contextWindow, 500000);
@@ -54,14 +54,15 @@ function setEnvironment(t, overrides = {}) {
 
 async function registeredProviders() {
   const providers = new Map();
-  await lumenyOpenAI({ registerProvider: (name, config) => providers.set(name, config) });
+  await lumenyCustomization({ registerProvider: (name, config) => providers.set(name, config) });
   return providers;
 }
 
 const geminiId = "openrouter/google/gemini-test";
+const neonId = "openrouter/google/gemini-4-neon";
 const claudeId = "openrouter/anthropic/claude-test";
 
-test("discovers CPA OpenRouter aliases and uses public metadata without leaking the CPA key", async (t) => {
+test("discovers CPA OpenAI and OpenRouter aliases with flex routing for gemini-4-neon", async (t) => {
   setEnvironment(t);
   const calls = [];
   t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -69,7 +70,7 @@ test("discovers CPA OpenRouter aliases and uses public metadata without leaking 
     if (url === "https://cpa.example/v1/models") {
       assert.equal(options.headers.Authorization, "Bearer cpa-test-key");
       return Response.json({ data: [
-        "gpt-6.1-sol", "claude-opus-4-8", geminiId, claudeId,
+        "gpt-6.1-sol", "claude-opus-4-8", geminiId, neonId, claudeId,
         geminiId, "gpt-image-2", "unrelated-model",
       ].map((id) => ({ id })) });
     }
@@ -84,6 +85,13 @@ test("discovers CPA OpenRouter aliases and uses public metadata without leaking 
         pricing: { prompt: "0.000002", completion: "0.00001", input_cache_read: "0.0000002" },
       },
       {
+        id: "google/gemini-4-neon", name: "Gemini 4 Neon", context_length: 1048576,
+        top_provider: { max_completion_tokens: 943718 },
+        architecture: { input_modalities: ["text", "image"] },
+        supported_parameters: ["reasoning", "tools"],
+        pricing: { prompt: "0.000003", completion: "0.000015", input_cache_read: "0.00000015" },
+      },
+      {
         id: "anthropic/claude-test", context_length: 200000,
         top_provider: { max_completion_tokens: 32000 },
         architecture: { input_modalities: ["text"] },
@@ -93,12 +101,18 @@ test("discovers CPA OpenRouter aliases and uses public metadata without leaking 
     ] });
   });
   const providers = await registeredProviders();
+  assert.deepEqual([...providers.keys()], ["lumeny-openai", "lumeny-openrouter"]);
+  const openai = providers.get("lumeny-openai");
+  assert.equal(openai.baseUrl, "https://cpa.example/v1");
+  assert.equal(openai.apiKey, "cpa-test-key");
+  assert.equal(openai.api, "openai-responses");
+  assert.deepEqual(openai.models.map((m) => m.id), ["gpt-6.1-sol"]);
   const router = providers.get("lumeny-openrouter");
   assert.equal(router.baseUrl, "https://cpa.example/v1");
   assert.equal(router.apiKey, "cpa-test-key");
   assert.equal(router.api, "openai-completions");
-  assert.deepEqual(router.models.map((m) => m.id), [geminiId, claudeId]);
-  const [gemini, claude] = router.models;
+  assert.deepEqual(router.models.map((m) => m.id), [geminiId, neonId, claudeId]);
+  const [gemini, neon, claude] = router.models;
   assert.equal(gemini.name, "Gemini Test");
   assert.equal(gemini.contextWindow, 1048576);
   assert.equal(gemini.maxTokens, 65536);
@@ -113,7 +127,12 @@ test("discovers CPA OpenRouter aliases and uses public metadata without leaking 
   assert.equal(gemini.compat.supportsStore, false);
   assert.equal(gemini.compat.supportsDeveloperRole, false);
   assert.equal(gemini.compat.cacheControlFormat, undefined);
+  assert.equal(gemini.compat.openRouterRouting, undefined);
+  assert.equal(neon.maxTokens, 65536);
+  assert.equal(neon.contextWindow, 1048576);
+  assert.deepEqual(neon.compat.openRouterRouting, { order: ["google-ai-studio/flex"] });
   assert.equal(claude.compat.cacheControlFormat, "anthropic");
+  assert.equal(claude.compat.openRouterRouting, undefined);
   assert.deepEqual(claude.input, ["text"]);
   assert.equal(claude.reasoning, false);
   assert.equal(providers.get("lumeny-openai").api, "openai-responses");
@@ -121,9 +140,17 @@ test("discovers CPA OpenRouter aliases and uses public metadata without leaking 
   assert.equal(calls.length, 2);
 });
 
-test("Antigravity uses Pi's original provider ID and CPA's exact account model IDs", async (t) => {
+test("Antigravity uses Pi's original provider ID and upstream catalog limits across model families", async (t) => {
   setEnvironment(t);
-  const ids = ["gemini-4-neon-xhigh", "gpt-oss-120b-medium", "claude-opus-5-5-high"];
+  const ids = [
+    "gemini-4-neon",
+    "gemini-4-neon-xhigh",
+    "gemini-3.1-flash-lite",
+    "claude-opus-5-5-high",
+    "claude-opus-4-6-thinking",
+    "gpt-oss-120b-medium",
+    "custom-unknown-model",
+  ];
   t.mock.method(globalThis, "fetch", async (url) => {
     assert.equal(url, "https://cpa.example/v1/models");
     return Response.json({ data: [
@@ -137,6 +164,29 @@ test("Antigravity uses Pi's original provider ID and CPA's exact account model I
   assert.equal(agy.baseUrl, "https://cpa.example/v1");
   assert.equal(agy.apiKey, "cpa-test-key");
   assert.equal(agy.api, "openai-completions");
+
+  const byId = new Map(agy.models.map((m) => [m.id, m]));
+  for (const id of ["gemini-4-neon", "gemini-4-neon-xhigh"]) {
+    assert.equal(byId.get(id).contextWindow, 1_048_576, id);
+    assert.equal(byId.get(id).maxTokens, 65_536, id);
+    assert.equal(byId.get(id).reasoning, true, id);
+  }
+  assert.equal(byId.get("gemini-3.1-flash-lite").contextWindow, 1_048_576);
+  assert.equal(byId.get("gemini-3.1-flash-lite").maxTokens, 65_535);
+  assert.equal(byId.get("gemini-3.1-flash-lite").reasoning, true);
+  assert.equal(byId.get("claude-opus-5-5-high").contextWindow, 1_000_000);
+  assert.equal(byId.get("claude-opus-5-5-high").maxTokens, 128_000);
+  assert.equal(byId.get("claude-opus-5-5-high").reasoning, true);
+  assert.equal(byId.get("claude-opus-4-6-thinking").contextWindow, 200_000);
+  assert.equal(byId.get("claude-opus-4-6-thinking").maxTokens, 64_000);
+  assert.equal(byId.get("claude-opus-4-6-thinking").reasoning, true);
+  assert.equal(byId.get("gpt-oss-120b-medium").contextWindow, 114_000);
+  assert.equal(byId.get("gpt-oss-120b-medium").maxTokens, 32_768);
+  assert.equal(byId.get("gpt-oss-120b-medium").reasoning, false);
+  assert.equal(byId.get("custom-unknown-model").contextWindow, 32_768);
+  assert.equal(byId.get("custom-unknown-model").maxTokens, 4_096);
+  assert.equal(byId.get("custom-unknown-model").reasoning, false);
+
   assert.deepEqual(providers.get("lumeny-openai").models, []);
   assert.equal(providers.has("lumeny-openrouter"), false);
 });
@@ -147,9 +197,9 @@ test("OpenRouter-only discovery does not inject fallback GPT or Claude models", 
     url.includes("cpa.example") ? [{ id: geminiId }] : [],
   }));
   const providers = await registeredProviders();
+  assert.deepEqual([...providers.keys()], ["lumeny-openai", "lumeny-openrouter"]);
   assert.deepEqual(providers.get("lumeny-openai").models, []);
-  assert.equal(providers.has("lumeny-anthropic"), false);
-  assert.equal(providers.get("lumeny-openrouter").models[0].id, geminiId);
+  assert.deepEqual(providers.get("lumeny-openrouter").models.map((m) => m.id), [geminiId]);
 });
 
 for (const mode of ["offline", "http-error", "malformed-catalog"]) {

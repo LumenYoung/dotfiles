@@ -109,6 +109,33 @@ function modelName(id: string): string {
     .replace("Mini", "Mini");
 }
 
+function antigravityModelMetadata(id: string): {
+  contextWindow: number;
+  maxTokens: number;
+  reasoning: boolean;
+} {
+  if (/^gemini-3\.\d+-flash-lite\b/.test(id)) {
+    return { contextWindow: 1_048_576, maxTokens: 65_535, reasoning: true };
+  }
+  if (id.startsWith("gemini-")) {
+    return { contextWindow: 1_048_576, maxTokens: 65_536, reasoning: true };
+  }
+  if (/^claude-(?:opus|sonnet)-5\b/.test(id)) {
+    return { contextWindow: 1_000_000, maxTokens: 128_000, reasoning: true };
+  }
+  if (id.startsWith("claude-")) {
+    return { contextWindow: 200_000, maxTokens: 64_000, reasoning: true };
+  }
+  if (id.startsWith("gpt-oss-120b")) {
+    return { contextWindow: 114_000, maxTokens: 32_768, reasoning: false };
+  }
+  return {
+    contextWindow: 32_768,
+    maxTokens: 4_096,
+    reasoning: /-(high|xhigh|medium|thinking)$/.test(id),
+  };
+}
+
 export default async function lumenyCustomization(pi: ExtensionAPI) {
   const baseUrl = process.env.LUMENY_OPENAI_BASE_URL?.trim();
   const apiKey = process.env.LUMENY_OPENAI_API_KEY?.trim();
@@ -177,10 +204,7 @@ export default async function lumenyCustomization(pi: ExtensionAPI) {
       models: antigravityIds.map((id) => ({
         id,
         name: id,
-        // Antigravity documents up to 512K for Neon, below CPA's generic catalog limit.
-        contextWindow: id === "gemini-4-neon-xhigh" ? 512000 : 32768,
-        maxTokens: id === "gemini-4-neon-xhigh" ? 65536 : 4096,
-        reasoning: /-(high|xhigh|medium|thinking)$/.test(id),
+        ...antigravityModelMetadata(id),
         input: id.startsWith("gemini-") || id.startsWith("claude-") ? ["text", "image"] : ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         compat: { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens" },
