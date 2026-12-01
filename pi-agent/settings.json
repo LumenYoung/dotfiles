@@ -30,7 +30,8 @@
     "npm:pi-goal-x",
     "git:github.com/LumenYoung/pi-vim",
     "git:github.com/NVlabs/SoL-Pi",
-    "git:github.com/carderne/pi-nvim"
+    "git:github.com/carderne/pi-nvim",
+    "/home/yang/git/pi-extensions/packages/pi-antigravity-bridge"
   ],
   "piVim": {
     "clipboardMirror": "never"

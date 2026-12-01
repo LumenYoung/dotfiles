@@ -1,0 +1,5 @@
+#!/bin/sh
+# Keep the Lumeny credential scoped to agy and its children.
+export GOOGLE_GEMINI_BASE_URL=https://api.lumeny.io
+export GEMINI_API_KEY="${LUMENY_OPENAI_API_KEY:?Lumeny key not available in this environment}"
+exec "$HOME/.local/bin/agy" "$@"

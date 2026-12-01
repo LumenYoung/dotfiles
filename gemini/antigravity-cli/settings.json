@@ -1,0 +1,11 @@
+{
+  "queuedMessages": "send-immediately",
+  "modelProvider": "gemini",
+  "customModelsConfig": {
+    "customModels": [
+      { "modelName": "gemini-api://gemini-4-neon-xhigh", "label": "Lumeny Gemini 4 Neon (XHigh)" },
+      { "modelName": "gemini-api://gemini-4-carbon-high", "label": "Lumeny Gemini 4 Carbon (High)" },
+      { "modelName": "gemini-api://gemini-3.1-flash-lite", "label": "Lumeny Gemini 3.1 Flash Lite" }
+    ]
+  }
+}

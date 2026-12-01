@@ -383,6 +383,46 @@ bash install/desktop/kitty_install.bash
 """
 
 
+[tasks.install-agy]
+description = "Install or update the official Antigravity CLI (agy) into ~/.local/bin"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+update_existing=false
+if [[ "${1:-}" == "--update" ]]; then
+  update_existing=true
+  shift
+fi
+if [[ $# -gt 0 ]]; then
+  echo "Unknown argument: $1" >&2
+  echo "Usage: mise run install-agy -- [--update]" >&2
+  exit 2
+fi
+
+agy_bin="$HOME/.local/bin/agy"
+if [[ -x "$agy_bin" ]]; then
+  if [[ "$update_existing" == "true" ]]; then
+    "$agy_bin" update
+    echo "Updated agy at $agy_bin ($("$agy_bin" --version))"
+  else
+    echo "agy already installed at $agy_bin ($("$agy_bin" --version)); run 'mise run install-agy -- --update' or 'agy update' to upgrade."
+  fi
+  exit 0
+fi
+
+installer="$(mktemp)"
+trap 'rm -f "$installer"' EXIT
+curl -fsSL https://antigravity.google/cli/install.sh -o "$installer"
+bash "$installer"
+
+if [[ ! -x "$agy_bin" ]]; then
+  echo "ERROR: agy installer completed but $agy_bin was not found." >&2
+  exit 1
+fi
+echo "Installed agy at $agy_bin ($("$agy_bin" --version))"
+'''
+
 [tasks.install-herdr-agent-skill]
 description = "Install the Codex Herdr skill and migrate Pi to conditional skill discovery"
 run = "bash install/cli/herdr_agent_skill.bash"
@@ -663,6 +703,10 @@ mise run install-rtk-integrations
 mise run install-coms-net-deps
 mise run install-herdr-agent-skill
 mise run install-herdr-integrations
+
+if ! mise run install-agy; then
+  echo "WARN: agy install failed; continuing setup." >&2
+fi
 
 if ! mise run install-fish; then
   echo "WARN: fish install failed; continuing because C++ compiler may be missing on this host." >&2

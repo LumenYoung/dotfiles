@@ -11,3 +11,5 @@ profiles/
 logs/
 *.log
 textfold-*
+antigravity-bridge/*
+!antigravity-bridge/config.json
