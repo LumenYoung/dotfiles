@@ -5,9 +5,9 @@
   "transport": "sse",
   "retry": {
     "enabled": true,
-    "maxRetries": 15,
+    "maxRetries": 30,
     "baseDelayMs": 2000,
-    "maxAgentDelayMs": 120000
+    "maxAgentDelayMs": 60000
   },
   "compaction": {
     "enabled": false,
