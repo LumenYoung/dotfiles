@@ -92,5 +92,6 @@ relocation outside skill roots.
   - `pi-intercom`: native `pi-intercom` broker integration (MCP server, hooks, `/alias`, Herdr idle wake)
   - `iwe`: IWE MCP stdio→HTTP proxy (reads endpoint/token env from `~/.config/mcp/mcp.json`, no secrets in git), IWE workflow rules, and `iwe-searcher`/`iwe-page-editor` subagents
   - `global-rules`: universal agent guidelines ported from `pi-agent/AGENTS.md`
+- Antigravity (`agy`) local-only settings: keep `trustedWorkspaces` intact in the local working tree of `gemini/antigravity-cli/settings.json` (do not delete it locally), and never stage, commit, or push `trustedWorkspaces` entries to git.
 
 Update this document whenever the skills layout or propagation rules change.
