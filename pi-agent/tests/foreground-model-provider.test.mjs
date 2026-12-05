@@ -37,7 +37,7 @@ after(() => { try { assert.equal(networkAttempts, 0); } finally { rmSync(home, {
 test("document-writer explicit provider resolves custom models before foreground session creation", async () => {
   const text = readFileSync(join(configRoot, "pi-agent/agents/document-writer.md"), "utf8");
   const paths = text.match(/^subagentOnlyExtensions: (.+)$/m)[1].split(",").map(x => x.trim());
-  assert.ok(paths.some(x => x.endsWith("/extensions/lumeny-openai.ts")));
+  assert.ok(paths.some(x => x.endsWith("/extensions/lumeny-customization.ts")));
   // This control uses the actual factory, not manual provider registration.
   for (const withProvider of [false, true]) {
     const factory = createDefaultChildSessionFactory({ loadPiCodingAgent: async () => sdk });

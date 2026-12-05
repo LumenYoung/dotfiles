@@ -1,4 +1,6 @@
-if status is-login
+# Display managers run fish --login -c to collect the session environment.
+# Replacing that shell would discard its command and can block Plasma startup.
+if status is-login; and status is-interactive
     if test "$SHELL" = /bin/fish -o "$SHELL" = /usr/bin/fish
         exec bash -c "test -e /etc/profile && source /etc/profile;\
         exec fish"

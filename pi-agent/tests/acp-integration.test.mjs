@@ -36,7 +36,7 @@ const advisorPackage = settings.packages.find(p => typeof p === "string" &&
   (p.endsWith("/Documents/git/pi-advisor") || p.startsWith("git:github.com/LumenYoung/pi-advisor@")));
 const advisorSource = advisorPackage?.startsWith("git:")
   ? realpathSync(join(repo, "pi-agent/git/github.com/LumenYoung/pi-advisor")) : advisorPackage;
-const modelPath = join(repo, "pi-agent/extensions/lumeny-openai.ts");
+const modelPath = join(repo, "pi-agent/extensions/lumeny-customization.ts");
 const builtinTools = ["read", "grep", "find", "ls", "bash", "edit", "write"];
 const home = mkdtempSync(join(tmpdir(), "pi-acp-integration-"));
 const agentDir = join(home, ".pi/agent");
@@ -240,7 +240,7 @@ test("live IWE menus match their explicit provider configuration", async () => {
     });
     const f = await open({ built });
     try {
-      assert.ok(paths.some(p => p.endsWith("lumeny-openai.ts")));
+      assert.ok(paths.some(p => p.endsWith("lumeny-customization.ts")));
       assert.ok(paths.some(p => p.endsWith("pi-mcp-adapter/index.ts")));
       for (const tool of built.config.requiredTools) assert.ok(f.api.getActiveTools().includes(tool));
       assert.equal(f.api.getActiveTools().some(t => acpTools.includes(t)), hasAcp);
