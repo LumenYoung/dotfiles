@@ -1,0 +1,5 @@
+{
+  "name": "pi-intercom",
+  "description": "Native pi-intercom integration for Antigravity: peer discovery, bidirectional messaging/ask/reply, persistent /alias, lifecycle hook injection, and Herdr idle wake.",
+  "author": "yang"
+}

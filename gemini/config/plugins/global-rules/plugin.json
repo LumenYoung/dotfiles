@@ -1,0 +1,6 @@
+{
+  "name": "global-rules",
+  "displayName": "Global Rules",
+  "version": "1.0.0",
+  "description": "Universal agent behavior guidelines ported from dotfiles pi-agent/AGENTS.md."
+}

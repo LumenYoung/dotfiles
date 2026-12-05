@@ -87,5 +87,10 @@ relocation outside skill roots.
   - `codex/skills/global` → `../../skills/global`
   - `pi-agent/skills/global` → `../../skills/global`
   - `claude/skills/global` → `../../skills/global`
+  - `gemini/config/skills/<skill>` → `../../../skills/global/<skill>` (Antigravity `agy` scans `~/.gemini/config/skills/` one level deep, so each shared skill is linked directly under `gemini/config/skills/`; plugin-scoped skills stay under `gemini/config/plugins/<plugin>/`)
+- Antigravity (`agy`) managed plugins under `gemini/config/plugins/`:
+  - `pi-intercom`: native `pi-intercom` broker integration (MCP server, hooks, `/alias`, Herdr idle wake)
+  - `iwe`: IWE MCP stdio→HTTP proxy (reads endpoint/token env from `~/.config/mcp/mcp.json`, no secrets in git), IWE workflow rules, and `iwe-searcher`/`iwe-page-editor` subagents
+  - `global-rules`: universal agent guidelines ported from `pi-agent/AGENTS.md`
 
 Update this document whenever the skills layout or propagation rules change.

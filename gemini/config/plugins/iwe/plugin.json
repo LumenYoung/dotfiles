@@ -1,0 +1,6 @@
+{
+  "name": "iwe",
+  "displayName": "IWE Knowledge Base",
+  "version": "1.0.0",
+  "description": "IWE knowledge-base MCP bridge (reads $IWE_KEY from environment), workflow rules, and specialist subagents ported from Pi."
+}

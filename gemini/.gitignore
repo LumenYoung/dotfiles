@@ -1,2 +1,5 @@
 antigravity-cli/*
 !antigravity-cli/settings.json
+config/*
+!config/plugins/
+!config/skills/

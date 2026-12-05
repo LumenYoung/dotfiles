@@ -339,6 +339,7 @@ pi-agent/auth.json
 pi-agent/sessions/
 pi-agent/backups/
 /pi-agent/intercom/broker.pid
+/pi-agent/intercom/agy/
 /.pi-subagents/artifacts
 /systemd/user/lunaly.service
 /pi-agent/missions/index

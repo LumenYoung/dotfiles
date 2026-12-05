@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "iwe": {
+      "command": "node",
+      "args": ["./src/iwe-mcp-proxy.mjs"]
+    }
+  }
+}
