@@ -1,0 +1,5 @@
+{
+  "name": "herdr-context",
+  "version": "1.0.0",
+  "description": "Verify inherited Herdr runtime context (herdr-app / herdr-core / herdr-legacy) at SessionStart and inject matching <herdr_environment> instructions and opt-in skill path."
+}

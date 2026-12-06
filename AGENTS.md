@@ -44,7 +44,10 @@ symlink/configure as needed. Agent-specific skills stay in that agent’s own di
 session initialization, injects the matching environment instructions, and exposes only the
 matching adapter through `resources_discover`. Unconfirmed or conflicting context gets no
 Herdr skill. `/reload` repeats detection; inherited terminal context does not establish that
-a nested or headless agent owns a separate visible pane.
+a nested or headless agent owns a separate visible pane. For Antigravity (`agy`),
+`gemini/config/plugins/herdr-context/` performs the same read-only verification in a
+`SessionStart` hook, injects `<herdr_environment>`, and points only to the verified adapter
+path under `~/.config/optin-skills/herdr/`.
 
 The existing `optin-skills` mapping propagates these adapters to
 `~/.config/optin-skills/herdr/`. Keep their detailed guidance in the installed CLI manuals,

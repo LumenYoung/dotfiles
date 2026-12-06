@@ -64,6 +64,12 @@ export async function executeIntercomAction(runtime, args = {}, { onProgress } =
       `Herdr terminal: ${s.herdrTerminalId || "none"}`,
       `Pending asks: ${s.pendingAskCount} | Unread inbox: ${s.unreadCount}`,
     ];
+    if (s.lastWake) {
+      const detail = s.lastWake.triggered
+        ? `ok (terminal status=${s.lastWake.terminalStatus})`
+        : `skipped (${s.lastWake.reason})`;
+      lines.push(`Last idle wake: ${detail}`);
+    }
     if (s.lastBrokerError) lines.push(`Last broker error: ${s.lastBrokerError}`);
     return lines.join("\n");
   }

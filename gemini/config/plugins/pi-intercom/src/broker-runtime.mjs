@@ -32,11 +32,13 @@ export class AgyIntercomRuntime {
     this.alias = this.explicitAlias || defaultFallbackAlias(this.cwd);
     this.runtimeFallbackAlias = !this.explicitAlias;
 
-    this.inbox = []; // { from, message, receivedAt }
+    this.inbox = []; // { from, message, receivedAt, wantsWake }
     this.pendingAsks = new Map(); // messageId -> { from, message, receivedAt }
     this.askWaiters = new Map(); // sentMessageId -> { resolve, reject, timer }
     this.inboxWaiters = new Set(); // { resolve, timer }
     this.wakeTimer = null;
+    this.wakeAttempts = 0;
+    this.lastWake = null;
     this.reconnectTimer = null;
     this.reconnectDelayMs = 1_000;
     this.stopped = false;
@@ -159,7 +161,8 @@ export class AgyIntercomRuntime {
       return;
     }
 
-    const entry = { from, message, receivedAt: Date.now() };
+    const wantsWake = !message.noWake || Boolean(message.expectsReply);
+    const entry = { from, message, receivedAt: Date.now(), wantsWake };
     this.client.sendMessageReceipt({ messageId: message.id, status: "receiver_received", timestamp: entry.receivedAt });
 
     if (message.expectsReply) {
@@ -181,8 +184,9 @@ export class AgyIntercomRuntime {
 
     if (this.status === "idle") {
       this.client.sendMessageReceipt({ messageId: message.id, status: "queued", timestamp: Date.now() });
-      if (!message.noWake || message.expectsReply) {
-        this.scheduleIdleWake();
+      if (wantsWake) {
+        this.wakeAttempts = 0;
+        this.scheduleIdleWake(300);
       }
     }
   }
@@ -198,13 +202,27 @@ export class AgyIntercomRuntime {
     this.pendingAsks.delete(control.messageId);
   }
 
-  scheduleIdleWake() {
+  hasWakePendingInbox() {
+    return this.inbox.some((item) => item.wantsWake);
+  }
+
+  scheduleIdleWake(delayMs = 300) {
     if (this.wakeTimer) return;
     this.wakeTimer = setTimeout(async () => {
       this.wakeTimer = null;
-      if (this.stopped || this.status !== "idle" || this.inbox.length === 0) return;
-      await triggerHerdrIdleWake(this.env);
-    }, 300);
+      if (this.stopped || this.status !== "idle" || !this.hasWakePendingInbox()) return;
+      const result = await triggerHerdrIdleWake(this.env);
+      this.lastWake = { ...result, at: Date.now() };
+      if (!result.triggered && result.retryable && this.wakeAttempts < 5) {
+        this.wakeAttempts += 1;
+        const backoffMs = Math.min(2_000 * this.wakeAttempts, 10_000);
+        if (!this.stopped && this.status === "idle" && this.hasWakePendingInbox()) {
+          this.scheduleIdleWake(backoffMs);
+        }
+      } else {
+        this.wakeAttempts = 0;
+      }
+    }, delayMs);
     this.wakeTimer.unref?.();
   }
 
@@ -272,11 +290,16 @@ export class AgyIntercomRuntime {
     if (this.client.isConnected()) {
       this.client.updatePresence({ status });
     }
+    if (status === "idle" && this.hasWakePendingInbox()) {
+      this.wakeAttempts = 0;
+      this.scheduleIdleWake(300);
+    }
   }
 
   drainInbox() {
     if (this.inbox.length === 0) return [];
     const items = this.inbox.splice(0, this.inbox.length);
+    this.wakeAttempts = 0;
     const now = Date.now();
     for (const item of items) {
       this.client.sendMessageReceipt({ messageId: item.message.id, status: "injected", timestamp: now });
@@ -314,6 +337,7 @@ export class AgyIntercomRuntime {
       unreadCount: this.inbox.length,
       pendingAskCount: this.pendingAsks.size,
       lastBrokerError: this.lastBrokerError,
+      lastWake: this.lastWake,
     };
   }
 
