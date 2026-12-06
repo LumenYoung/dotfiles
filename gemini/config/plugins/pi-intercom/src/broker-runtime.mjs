@@ -11,6 +11,8 @@ import {
   defaultFallbackAlias,
   findAgyRootPid,
   getSavedAlias,
+  isSubagentRecord,
+  readMainConversationId,
   readProcCwd,
   readSessionMeta,
   saveAlias,
@@ -51,14 +53,15 @@ export class AgyIntercomRuntime {
   }
 
   loadInitialMeta() {
+    const mainCid = readMainConversationId(this.agyPid);
     const meta = readSessionMeta(this.agyPid, this.env);
-    if (!meta) return;
-    if (meta.cwd) this.cwd = meta.cwd;
-    if (meta.modelName) this.model = meta.modelName;
-    if (meta.conversationId) {
-      this.conversationId = meta.conversationId;
+    if (meta?.cwd) this.cwd = meta.cwd;
+    if (meta?.modelName) this.model = meta.modelName;
+    const cid = mainCid || meta?.conversationId || null;
+    if (cid) {
+      this.conversationId = cid;
       if (!this.explicitAlias) {
-        const saved = getSavedAlias(meta.conversationId, this.env);
+        const saved = getSavedAlias(cid, this.env);
         if (saved) {
           this.alias = saved;
           this.runtimeFallbackAlias = false;
@@ -67,7 +70,19 @@ export class AgyIntercomRuntime {
           this.runtimeFallbackAlias = true;
         }
       }
+    } else if (!this.explicitAlias && meta?.cwd) {
+      this.alias = defaultFallbackAlias(this.cwd);
+      this.runtimeFallbackAlias = true;
     }
+  }
+
+  isSubagentEvent({ conversationId, artifactDirectoryPath } = {}) {
+    if (!conversationId) return false;
+    const mainCid = readMainConversationId(this.agyPid);
+    if (mainCid) {
+      return conversationId !== mainCid;
+    }
+    return isSubagentRecord(conversationId, this.conversationId, artifactDirectoryPath);
   }
 
   bindClientEvents() {

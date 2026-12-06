@@ -91,6 +91,9 @@ const runtime = new AgyIntercomRuntime(process.env);
 const ipcSocketPath = getIpcSocketPath(runtime.agyPid, process.env);
 
 const ipcServer = startIpcServer(ipcSocketPath, async (req) => {
+  if (req.op !== "status" && runtime.isSubagentEvent(req)) {
+    return { ignored: true, reason: "subagent", items: [] };
+  }
   switch (req.op) {
     case "sync_meta":
       await runtime.ensureConnected();

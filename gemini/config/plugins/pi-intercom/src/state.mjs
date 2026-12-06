@@ -52,6 +52,59 @@ export function readProcCwd(pid) {
   }
 }
 
+/**
+ * Antigravity holds an open fd on `.../presence/<mainConversationId>.lock` ONLY
+ * for the active top-level conversation — never for subagent conversations.
+ * Reading `/proc/<agyPid>/fd` gives the authoritative main conversation ID
+ * even when subagents run inside the same agy process or after `/new`/`/clear`.
+ */
+export function readMainConversationId(pid) {
+  try {
+    const fdDir = `/proc/${pid}/fd`;
+    const entries = fs.readdirSync(fdDir);
+    for (const entry of entries) {
+      let target;
+      try {
+        target = fs.readlinkSync(path.join(fdDir, entry));
+      } catch {
+        continue;
+      }
+      const match = target.match(/\/presence\/([0-9a-f-]{36})\.lock$/i);
+      if (match) return match[1];
+    }
+  } catch {
+    // Non-Linux or inaccessible /proc
+  }
+  return null;
+}
+
+/**
+ * Fallback subagent check (works even when no presence lock is held, e.g. headless `agy -p`):
+ * a parent conversation records every spawned subagent at
+ * `<agyStateDir>/brain/<parentCid>/.system_generated/subagents/<subCid>.json`.
+ */
+export function isSubagentRecord(subConversationId, parentConversationId, artifactDirectoryPath) {
+  if (!subConversationId || !parentConversationId || subConversationId === parentConversationId) {
+    return false;
+  }
+  const agyStateDir = artifactDirectoryPath
+    ? path.resolve(artifactDirectoryPath, "..", "..")
+    : path.join(os.homedir(), ".gemini", "antigravity-cli");
+  const recordPath = path.join(
+    agyStateDir,
+    "brain",
+    parentConversationId,
+    ".system_generated",
+    "subagents",
+    `${subConversationId}.json`,
+  );
+  try {
+    return fs.existsSync(recordPath);
+  } catch {
+    return false;
+  }
+}
+
 export function getIpcSocketPath(agyPid = findAgyRootPid(), env = process.env) {
   return path.join(getAgyRuntimeDir(env), `ipc-${agyPid}.sock`);
 }

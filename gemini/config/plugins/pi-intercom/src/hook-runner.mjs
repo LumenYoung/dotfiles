@@ -6,6 +6,7 @@ import {
   findAgyRootPid,
   formatInboundMessages,
   getIpcSocketPath,
+  readMainConversationId,
   shortSessionId,
   writeSessionMeta,
 } from "./state.mjs";
@@ -34,19 +35,32 @@ async function main() {
   const payload = readHookInput();
   const event = payload.hookEventName;
   const agyPid = findAgyRootPid();
+  const mainCid = readMainConversationId(agyPid);
+  // Subagent invocations share the parent agy PID but have a different conversationId
+  // than the active main conversation's presence lock. Ignore them completely so they
+  // cannot overwrite main status/alias or steal main's intercom inbox messages.
+  if (mainCid && payload.conversationId && payload.conversationId !== mainCid) {
+    writeHookOutput({});
+    return;
+  }
+
   const socketPath = getIpcSocketPath(agyPid, process.env);
   const meta = {
     conversationId: payload.conversationId || undefined,
+    artifactDirectoryPath: payload.artifactDirectoryPath || undefined,
     cwd: payload.cwd || process.cwd(),
     modelName: payload.modelName || undefined,
   };
 
   if (event === "SessionStart") {
-    writeSessionMeta(meta, agyPid, process.env);
     try {
-      await sendIpcWithRetry(socketPath, { op: "sync_meta", ...meta }, { retries: 10, delayMs: 80 });
+      const syncRes = await sendIpcWithRetry(socketPath, { op: "sync_meta", ...meta }, { retries: 10, delayMs: 80 });
+      if (!syncRes?.ignored) {
+        writeSessionMeta(meta, agyPid, process.env);
+      }
     } catch {
-      // MCP server will still read meta-${agyPid}.json on startup.
+      // MCP server not up yet; persist meta so it loads on startup.
+      writeSessionMeta(meta, agyPid, process.env);
     }
     writeHookOutput({});
     return;
@@ -56,15 +70,19 @@ async function main() {
     const injectSteps = [];
 
     try {
-      await sendIpcRequest(socketPath, { op: "sync_meta", ...meta });
-      await sendIpcRequest(socketPath, { op: "set_status", status: "thinking" });
+      const syncRes = await sendIpcRequest(socketPath, { op: "sync_meta", ...meta });
+      if (syncRes?.ignored) {
+        writeHookOutput({});
+        return;
+      }
+      await sendIpcRequest(socketPath, { op: "set_status", status: "thinking", ...meta });
 
       // Fast-path `/alias <name>` on the first invocation of a user turn.
       if (payload.invocationNum === 0) {
         const aliasCmd = parseAliasCommand(payload.lastUserInput);
         if (aliasCmd) {
           if (aliasCmd.name) {
-            const res = await sendIpcRequest(socketPath, { op: "set_alias", name: aliasCmd.name });
+            const res = await sendIpcRequest(socketPath, { op: "set_alias", name: aliasCmd.name, ...meta });
             injectSteps.push({
               systemMessage: {
                 systemMessage:
@@ -89,7 +107,7 @@ async function main() {
       }
 
       // Drain any buffered inbound intercom messages and inject before the model call.
-      const drained = await sendIpcRequest(socketPath, { op: "drain_inbox" });
+      const drained = await sendIpcRequest(socketPath, { op: "drain_inbox", ...meta });
       if (Array.isArray(drained?.items) && drained.items.length > 0) {
         if (payload.invocationNum === 0 && payload.lastUserInput?.trim() === WAKE_PROMPT) {
           injectSteps.push({
@@ -112,8 +130,8 @@ async function main() {
 
   if (event === "PostInvocation") {
     try {
-      const drained = await sendIpcRequest(socketPath, { op: "drain_inbox" });
-      if (Array.isArray(drained?.items) && drained.items.length > 0) {
+      const drained = await sendIpcRequest(socketPath, { op: "drain_inbox", ...meta });
+      if (!drained?.ignored && Array.isArray(drained?.items) && drained.items.length > 0) {
         writeHookOutput({
           injectSteps: [{ userMessage: formatInboundMessages(drained.items) }],
         });
@@ -127,7 +145,11 @@ async function main() {
   if (event === "Stop") {
     try {
       if (payload.terminationReason === "NO_TOOL_CALL" && !payload.continuationActive) {
-        const drained = await sendIpcRequest(socketPath, { op: "drain_inbox" });
+        const drained = await sendIpcRequest(socketPath, { op: "drain_inbox", ...meta });
+        if (drained?.ignored) {
+          writeHookOutput({});
+          return;
+        }
         if (Array.isArray(drained?.items) && drained.items.length > 0) {
           writeHookOutput({
             decision: "continue",
@@ -136,7 +158,7 @@ async function main() {
           return;
         }
       }
-      await sendIpcRequest(socketPath, { op: "set_status", status: "idle" });
+      await sendIpcRequest(socketPath, { op: "set_status", status: "idle", ...meta });
     } catch {}
     writeHookOutput({});
     return;
