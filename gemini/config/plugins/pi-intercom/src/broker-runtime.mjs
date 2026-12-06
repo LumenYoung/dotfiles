@@ -15,7 +15,7 @@ import {
   readSessionMeta,
   saveAlias,
 } from "./state.mjs";
-import { triggerHerdrIdleWake } from "./wake.mjs";
+import { probeHerdrTerminal, triggerHerdrIdleWake } from "./wake.mjs";
 
 export class AgyIntercomRuntime {
   constructor(env = process.env) {
@@ -37,6 +37,7 @@ export class AgyIntercomRuntime {
     this.askWaiters = new Map(); // sentMessageId -> { resolve, reject, timer }
     this.inboxWaiters = new Set(); // { resolve, timer }
     this.wakeTimer = null;
+    this.staleThinkingTimer = null;
     this.wakeAttempts = 0;
     this.lastWake = null;
     this.reconnectTimer = null;
@@ -188,6 +189,10 @@ export class AgyIntercomRuntime {
         this.wakeAttempts = 0;
         this.scheduleIdleWake(300);
       }
+    } else if (wantsWake) {
+      // If a prior turn aborted without firing Stop, self-heal stale "thinking"
+      // status once Herdr confirms the terminal is actually done/idle.
+      this.scheduleStaleThinkingCheck(2_500);
     }
   }
 
@@ -211,7 +216,7 @@ export class AgyIntercomRuntime {
     this.wakeTimer = setTimeout(async () => {
       this.wakeTimer = null;
       if (this.stopped || this.status !== "idle" || !this.hasWakePendingInbox()) return;
-      const result = await triggerHerdrIdleWake(this.env);
+      const result = await triggerHerdrIdleWake(this.env, { trustRuntimeIdle: true });
       this.lastWake = { ...result, at: Date.now() };
       if (!result.triggered && result.retryable && this.wakeAttempts < 5) {
         this.wakeAttempts += 1;
@@ -224,6 +229,20 @@ export class AgyIntercomRuntime {
       }
     }, delayMs);
     this.wakeTimer.unref?.();
+  }
+
+  scheduleStaleThinkingCheck(delayMs = 2_500) {
+    if (this.staleThinkingTimer) return;
+    this.staleThinkingTimer = setTimeout(async () => {
+      this.staleThinkingTimer = null;
+      if (this.stopped || this.status !== "thinking" || !this.hasWakePendingInbox()) return;
+      const probe = await probeHerdrTerminal(this.env);
+      if (this.stopped || this.status !== "thinking" || !this.hasWakePendingInbox()) return;
+      if (probe.ok && probe.state === "live" && (probe.terminalStatus === "done" || probe.terminalStatus === "idle")) {
+        this.setStatus("idle");
+      }
+    }, delayMs);
+    this.staleThinkingTimer.unref?.();
   }
 
   async syncSessionMeta({ conversationId, cwd, modelName } = {}) {
@@ -344,6 +363,7 @@ export class AgyIntercomRuntime {
   async shutdown() {
     this.stopped = true;
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    if (this.staleThinkingTimer) clearTimeout(this.staleThinkingTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     for (const [msgId, waiter] of this.askWaiters) {
       clearTimeout(waiter.timer);

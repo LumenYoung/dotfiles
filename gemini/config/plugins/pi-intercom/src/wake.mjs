@@ -33,62 +33,89 @@ function runHc(args, env, timeout) {
   });
 }
 
-/**
- * Trigger an idle Antigravity TUI hosted in Herdr to start a turn and drain
- * the intercom inbox via PreInvocation hook.
- *
- * Antigravity emits OSC 7501 `state=done` (not `state=idle`) after finishing a
- * turn, and `null` (silent) before its first turn. `hc send --if idle` rejects
- * both with exit 10 (`status_mismatch`), so we inspect `hc get --json` first:
- *   - skip (retryable) when the terminal is `working` or `blocked`
- *   - call `hc send` (without `--if idle` and without `--force`) for
- *     `idle` / `done` / `error` / `null` so Herdr still guards against blocked
- *     dialogs and waits for any unfinished human draft in the input box.
- */
-export async function triggerHerdrIdleWake(env = process.env) {
-  const mode = (env.AGY_INTERCOM_IDLE_WAKE ?? "herdr").trim().toLowerCase();
-  if (mode === "off" || mode === "false" || mode === "0") {
-    return { triggered: false, retryable: false, reason: "disabled" };
-  }
-
+export async function probeHerdrTerminal(env = process.env) {
   const terminalId = env.HC_TERMINAL_ID?.trim();
   const terminalSocket = env.HC_TERMINAL_SOCKET?.trim();
   if (!terminalId || !terminalSocket) {
-    return { triggered: false, retryable: false, reason: "no_herdr_env" };
+    return { ok: false, retryable: false, reason: "no_herdr_env" };
   }
 
   const hcEnv = { ...env, HC_SOCKET: terminalSocket };
-
   const infoRes = await runHc(["get", terminalId, "--json"], hcEnv, 5_000);
   if (!infoRes.ok) {
     return {
-      triggered: false,
+      ok: false,
       retryable: true,
       reason: `hc_get_failed: ${infoRes.stderr || infoRes.stdout}`,
     };
   }
 
-  let info;
   try {
-    info = JSON.parse(infoRes.stdout);
+    const info = JSON.parse(infoRes.stdout);
+    return {
+      ok: true,
+      terminalId,
+      hcEnv,
+      state: info?.state ?? "unknown",
+      terminalStatus: info?.status?.state ?? null,
+    };
   } catch (err) {
     return {
-      triggered: false,
+      ok: false,
       retryable: true,
       reason: `hc_get_parse_failed: ${err.message}`,
     };
   }
+}
 
-  if (info?.state !== "live") {
+/**
+ * Trigger an idle Antigravity TUI hosted in Herdr to start a turn and drain
+ * the intercom inbox via PreInvocation hook.
+ *
+ * Antigravity OSC 7501 notes:
+ *   - After a normal turn, agy emits `state=done` (not `state=idle`), and
+ *     `null` (silent) before its first turn.
+ *   - While a background timer/task is running (e.g. `1 task(s)`), agy can
+ *     keep OSC 7501 `state=working` even when the main turn has finished and
+ *     the prompt is idle (confirmed by our Stop hook setting runtime status
+ *     to `idle`).
+ *
+ * Therefore:
+ *   - NEVER wake on `state=blocked` (permission/question dialog open).
+ *   - Allow `idle` / `done` / `error` / `null`, and also allow `working` when
+ *     `trustRuntimeIdle` is true (runtime Stop hook already confirmed idle).
+ *   - Call `hc send` without `--if idle` and without `--force` so Herdr still
+ *     guards against blocked dialogs and waits for any unfinished user draft.
+ */
+export async function triggerHerdrIdleWake(env = process.env, { trustRuntimeIdle = false } = {}) {
+  const mode = (env.AGY_INTERCOM_IDLE_WAKE ?? "herdr").trim().toLowerCase();
+  if (mode === "off" || mode === "false" || mode === "0") {
+    return { triggered: false, retryable: false, reason: "disabled" };
+  }
+
+  const probe = await probeHerdrTerminal(env);
+  if (!probe.ok) {
+    return { triggered: false, retryable: probe.retryable, reason: probe.reason };
+  }
+
+  if (probe.state !== "live") {
     return {
       triggered: false,
       retryable: false,
-      reason: `terminal_not_live:${info?.state ?? "unknown"}`,
+      reason: `terminal_not_live:${probe.state}`,
     };
   }
 
-  const termStatus = info?.status?.state ?? null;
-  if (!SAFE_WAKE_STATES.has(termStatus)) {
+  const termStatus = probe.terminalStatus;
+  if (termStatus === "blocked") {
+    return {
+      triggered: false,
+      retryable: true,
+      reason: "terminal_status:blocked",
+    };
+  }
+
+  if (!SAFE_WAKE_STATES.has(termStatus) && !(trustRuntimeIdle && termStatus === "working")) {
     return {
       triggered: false,
       retryable: true,
@@ -96,7 +123,7 @@ export async function triggerHerdrIdleWake(env = process.env) {
     };
   }
 
-  const sendRes = await runHc(["send", terminalId, WAKE_PROMPT], hcEnv, 15_000);
+  const sendRes = await runHc(["send", probe.terminalId, WAKE_PROMPT], probe.hcEnv, 15_000);
   if (!sendRes.ok) {
     return {
       triggered: false,
