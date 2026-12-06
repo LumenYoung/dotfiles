@@ -49,3 +49,7 @@ if status is-interactive
     set -g fish_key_bindings fish_vi_key_bindings
 
 end
+
+
+# Added by Antigravity CLI installer
+set -gx PATH "/home/yang/.local/bin" $PATH

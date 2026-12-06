@@ -1,8 +1,10 @@
 [Calendar]
 Default Calendar=-1
+Default Event Calendar=-1
+Default Todo Calendar=-1
 
 [CollectionTreeView]
-Expansion=c1
+Expansion=
 HorizontalScroll=0
 VerticalScroll=0
 
@@ -13,14 +15,15 @@ Recents=
 CalendarFilters=
 Current Filter=
 Current View=Agenda
+PreviousNewFeaturesMD5=ws7KdoMUSM6D+5DxY/M7uQ==
 Range Mode=5
 
 [GlobalCollectionSelection]
 Current=x-1
-Selection=c16,c15
+Selection=
 
 [GlobalCollectionView]
-Expansion=c1
+Expansion=
 HorizontalScroll=0
 VerticalScroll=0
 
@@ -28,12 +31,11 @@ VerticalScroll=0
 DefaultResourceColorSeed=2
 
 [KOrganizer Geometry]
-Separator1=258,381
+Separator1=482,655
 Separator2=156,0,98,125
 
 [MainWindow]
 State=AAAA/wAAAAD9AAAAAAAAAoAAAAF9AAAABAAAAAQAAAAIAAAACPwAAAABAAAAAgAAAAQAAAAWAG0AYQBpAG4AVABvAG8AbABCAGEAcgEAAAAA/////wAAAAAAAAAAAAAAJABrAG8AcgBnAGEAbgBpAHoAZQByAF8AdABvAG8AbABiAGEAcgEAAAH9/////wAAAAAAAAAAAAAAIABzAGMAaABlAGQAdQBsAGUAXwB0AG8AbwBsAGIAYQByAAAAAAD/////AAAAAAAAAAAAAAAcAGYAaQBsAHQAZQByAF8AdABvAG8AbABiAGEAcgAAAAAA/////wAAAAAAAAAA
-ToolBarsMovable=Disabled
 eDP-1 Height 1920x1080 eDP-1=1003
 eDP-1 Height 1920x1200 eDP-1=1160
 eDP-1 Width 1920x1080 eDP-1=958
@@ -52,6 +54,7 @@ TodoViewVisible=false
 ColumnOrder=0,1,2,3,4,5,6,7,8,9
 ColumnVisibility=true,false,false,false,true,true,false,false,false,false
 ColumnWidths=76,0,0,0,79,73,0,0,0,0
+FlatView=false
 SortAscending=1
 SortColumn=0
 
@@ -66,5 +69,5 @@ Selection=
 VerticalScroll=0
 
 [Views]
-Separator AgendaView=87,269
-ShownDatesCount=7
+Separator AgendaView=135,419
+ShownDatesCount=1

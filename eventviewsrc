@@ -9,4 +9,6 @@ monthViewItemIcons=\x01\x01\x01\x00\x00\x01\x00\x00\x00\x00
 16=193,212,231
 
 [Timescale]
+24 Hour Clock=false
+Dual Labels=false
 Timescale Timezones=
