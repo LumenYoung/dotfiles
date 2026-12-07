@@ -91,7 +91,7 @@ async function discoverModelIds(baseUrl: string, apiKey: string) {
     const id = typeof model.id === "string" ? model.id.trim() : "";
     if (!id) continue;
     if (model.owned_by === "antigravity") antigravityIds.add(id);
-    else if (isOpenAIModelId(id) || id.startsWith("openrouter/")) modelIds.add(id);
+    else if (isOpenAIModelId(id) || id.startsWith("openrouter/") || id.startsWith("mythor/")) modelIds.add(id);
   }
   return { modelIds: [...modelIds], antigravityIds: [...antigravityIds] };
 }
@@ -209,6 +209,30 @@ export default async function lumenyCustomization(pi: ExtensionAPI) {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         compat: { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens" },
       })),
+    });
+  }
+
+  const mythorIds = uniqueModelIds(modelIds.filter((id) => id.startsWith("mythor/")));
+  if (mythorIds.length > 0) {
+    pi.registerProvider("lumeny-mythor", {
+      name: "Lumeny MyThor",
+      baseUrl,
+      apiKey,
+      api: "openai-completions",
+      models: mythorIds.map((id) => {
+        // CPA's /v1/models lists IDs only. These capabilities are from its Gemini catalog.
+        const isQwen4 = id === "mythor/qwen4-35b-a3b-fp8";
+        return {
+          id,
+          name: id,
+          contextWindow: isQwen4 ? 262144 : 32768,
+          input: isQwen4 ? ["text", "image"] : ["text"],
+          maxTokens: 4096,
+          reasoning: false,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          compat: { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens" },
+        };
+      }),
     });
   }
 

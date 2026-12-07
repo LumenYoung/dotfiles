@@ -191,6 +191,28 @@ test("Antigravity uses Pi's original provider ID and upstream catalog limits acr
   assert.equal(providers.has("lumeny-openrouter"), false);
 });
 
+test("MyThor aliases keep their CPA IDs and stay on the CPA chat endpoint", async (t) => {
+  setEnvironment(t);
+  const qwen = "mythor/qwen4-35b-a3b-fp8";
+  const other = "mythor/test-model";
+  t.mock.method(globalThis, "fetch", async (url, opts) => {
+    assert.equal(url, "https://cpa.example/v1/models");
+    assert.equal(opts.headers.Authorization, "Bearer cpa-test-key");
+    return Response.json({ data: [qwen, other, qwen].map(id => ({ id, owned_by: "mythor" })) });
+  });
+  const providers = await registeredProviders();
+  const provider = providers.get("lumeny-mythor");
+  assert.equal(provider.baseUrl, "https://cpa.example/v1");
+  assert.equal(provider.apiKey, "cpa-test-key");
+  assert.equal(provider.api, "openai-completions");
+  assert.deepEqual(provider.models.map(m => m.id), [qwen, other]);
+  assert.equal(provider.models[0].contextWindow, 262144);
+  assert.deepEqual(provider.models[0].input, ["text", "image"]);
+  assert.deepEqual(provider.models[1].input, ["text"]);
+  assert.deepEqual(providers.get("lumeny-openai").models, []);
+  assert.equal(providers.has("lumeny-openrouter"), false);
+});
+
 test("OpenRouter-only discovery does not inject fallback GPT or Claude models", async (t) => {
   setEnvironment(t);
   t.mock.method(globalThis, "fetch", async (url) => Response.json({ data:
