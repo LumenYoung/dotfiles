@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { WAKE_PROMPT } from "./state.mjs";
 
 const SAFE_WAKE_STATES = new Set([null, "idle", "done", "error"]);
+const TUI_MODAL_RE = /\b(?:esc\s+(?:Cancel|back|close)|enter\s+(?:View|Select|Confirm))\b|↑\/↓\s+(?:Navigate|scroll)/i;
 
 function runHc(args, env, timeout) {
   return new Promise((resolve) => {
@@ -58,6 +59,7 @@ export async function probeHerdrTerminal(env = process.env) {
       hcEnv,
       state: info?.state ?? "unknown",
       terminalStatus: info?.status?.state ?? null,
+      app: info?.status?.app ?? null,
     };
   } catch (err) {
     return {
@@ -68,24 +70,28 @@ export async function probeHerdrTerminal(env = process.env) {
   }
 }
 
+async function isTuiModalOpen(terminalId, hcEnv) {
+  const readRes = await runHc(["read", terminalId, "--lines", "6"], hcEnv, 3_000);
+  if (!readRes.ok || !readRes.stdout) return false;
+  return TUI_MODAL_RE.test(readRes.stdout);
+}
+
 /**
  * Trigger an idle Antigravity TUI hosted in Herdr to start a turn and drain
  * the intercom inbox via PreInvocation hook.
  *
- * Antigravity OSC 7501 notes:
+ * Antigravity OSC 7501 & TUI notes:
  *   - After a normal turn, agy emits `state=done` (not `state=idle`), and
  *     `null` (silent) before its first turn.
  *   - While a background timer/task is running (e.g. `1 task(s)`), agy can
  *     keep OSC 7501 `state=working` even when the main turn has finished and
  *     the prompt is idle (confirmed by our Stop hook setting runtime status
  *     to `idle`).
- *
- * Therefore:
- *   - NEVER wake on `state=blocked` (permission/question dialog open).
- *   - Allow `idle` / `done` / `error` / `null`, and also allow `working` when
- *     `trustRuntimeIdle` is true (runtime Stop hook already confirmed idle).
- *   - Call `hc send` without `--if idle` and without `--force` so Herdr still
- *     guards against blocked dialogs and waits for any unfinished user draft.
+ *   - While an interactive TUI overlay (e.g. `/skills`, `/models`, `/tasks`)
+ *     is open, Herdr status stays `idle` and `hc send` returns exit 0 with
+ *     `{"started": false}` while the overlay swallows the keystrokes. We both
+ *     pre-check the bottom screen lines for overlay footers and verify
+ *     `started !== false` from `hc send --json`.
  */
 export async function triggerHerdrIdleWake(env = process.env, { trustRuntimeIdle = false } = {}) {
   const mode = (env.AGY_INTERCOM_IDLE_WAKE ?? "herdr").trim().toLowerCase();
@@ -123,12 +129,35 @@ export async function triggerHerdrIdleWake(env = process.env, { trustRuntimeIdle
     };
   }
 
-  const sendRes = await runHc(["send", probe.terminalId, WAKE_PROMPT], probe.hcEnv, 15_000);
+  if (probe.app === "antigravity" && (await isTuiModalOpen(probe.terminalId, probe.hcEnv))) {
+    return {
+      triggered: false,
+      retryable: true,
+      reason: "tui_modal_open",
+    };
+  }
+
+  const sendRes = await runHc(["send", "--json", probe.terminalId, WAKE_PROMPT], probe.hcEnv, 15_000);
   if (!sendRes.ok) {
     return {
       triggered: false,
       retryable: true,
       reason: `hc_send_failed(${sendRes.code ?? "err"}): ${sendRes.stderr || sendRes.stdout}`,
+    };
+  }
+
+  let parsed = null;
+  try {
+    parsed = sendRes.stdout ? JSON.parse(sendRes.stdout) : null;
+  } catch {
+    // non-JSON fallback
+  }
+
+  if (parsed && parsed.started === false && probe.app === "antigravity") {
+    return {
+      triggered: false,
+      retryable: true,
+      reason: `hc_send_not_started(${parsed.status ?? "unknown"})`,
     };
   }
 

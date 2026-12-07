@@ -233,9 +233,14 @@ export class AgyIntercomRuntime {
       if (this.stopped || this.status !== "idle" || !this.hasWakePendingInbox()) return;
       const result = await triggerHerdrIdleWake(this.env, { trustRuntimeIdle: true });
       this.lastWake = { ...result, at: Date.now() };
-      if (!result.triggered && result.retryable && this.wakeAttempts < 5) {
+      if (!result.triggered && result.retryable) {
         this.wakeAttempts += 1;
-        const backoffMs = Math.min(2_000 * this.wakeAttempts, 10_000);
+        // Fast backoff at first (2s, 4s, 6s, 10s), then steady 30s poll while
+        // the session remains idle with wake-pending mail (e.g. until a TUI
+        // modal like /skills or a permission prompt is dismissed).
+        const backoffMs = this.wakeAttempts <= 4
+          ? Math.min(2_000 * this.wakeAttempts, 10_000)
+          : 30_000;
         if (!this.stopped && this.status === "idle" && this.hasWakePendingInbox()) {
           this.scheduleIdleWake(backoffMs);
         }
