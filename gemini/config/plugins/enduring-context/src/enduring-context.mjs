@@ -1,0 +1,189 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const CONFIG_REL_PATH = path.join(".agents", "enduring-context.json");
+const STATE_FILENAME = ".enduring-context-state.json";
+
+export function findProjectConfig(startDir) {
+  if (!startDir) return null;
+  let current = path.resolve(startDir);
+  while (true) {
+    const candidate = path.join(current, CONFIG_REL_PATH);
+    if (fs.existsSync(candidate)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(candidate, "utf8"));
+        if (raw && typeof raw.iwe_root === "string" && raw.iwe_root.trim()) {
+          return {
+            repoRoot: current,
+            configPath: candidate,
+            iwe_root: raw.iwe_root.trim(),
+            anchor_tag:
+              typeof raw.anchor_tag === "string" && raw.anchor_tag.trim()
+                ? raw.anchor_tag.trim()
+                : "anchor",
+            todo_tree:
+              typeof raw.todo_tree === "string" && raw.todo_tree.trim()
+                ? raw.todo_tree.trim()
+                : "TODO_TREE.md",
+            reload_scope:
+              typeof raw.reload_scope === "string" && raw.reload_scope.trim()
+                ? raw.reload_scope.trim()
+                : "supervisor_only",
+            supervisor_aliases: Array.isArray(raw.supervisor_aliases)
+              ? raw.supervisor_aliases.filter((v) => typeof v === "string" && v.trim())
+              : [],
+          };
+        }
+      } catch {
+        return null;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+export function resolveAgyAlias(conversationId, env = process.env) {
+  const fromEnv = env.AGY_INTERCOM_ALIAS?.trim();
+  if (fromEnv) return fromEnv;
+  if (!conversationId) return null;
+  const intercomDir =
+    env.PI_INTERCOM_DIR?.trim() || path.join(os.homedir(), ".pi", "agent", "intercom");
+  const aliasesFile = path.join(intercomDir, "agy", "aliases.json");
+  try {
+    const map = JSON.parse(fs.readFileSync(aliasesFile, "utf8"));
+    const entry = map?.[conversationId];
+    if (typeof entry === "string" && entry.trim()) return entry.trim();
+    if (entry && typeof entry.alias === "string" && entry.alias.trim()) {
+      return entry.alias.trim();
+    }
+  } catch {
+    // ignore missing or malformed alias file
+  }
+  return null;
+}
+
+export function shouldTriggerForSession(config, alias, env = process.env) {
+  if (!config) return false;
+  if (env.ENDURING_CONTEXT_DISABLED === "1") return false;
+  if (config.reload_scope === "all") return true;
+  if (env.ENDURING_CONTEXT_SUPERVISOR === "1") return true;
+  if (!alias) return false;
+  if (config.supervisor_aliases.length > 0) {
+    return config.supervisor_aliases.includes(alias);
+  }
+  return /(?:^|[-_])(0|0-agy|supervisor)$/i.test(alias);
+}
+
+export function findLatestCheckpointIndex(transcriptPath) {
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return -1;
+  let latest = -1;
+  try {
+    const content = fs.readFileSync(transcriptPath, "utf8");
+    const lines = content.split("\n");
+    for (const line of lines) {
+      if (!line.includes('"CHECKPOINT"')) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj?.type === "CHECKPOINT" && Number.isInteger(obj.step_index)) {
+          if (obj.step_index > latest) latest = obj.step_index;
+        }
+      } catch {
+        // ignore partial line
+      }
+    }
+  } catch {
+    return -1;
+  }
+  return latest;
+}
+
+export function readState(artifactDir) {
+  if (!artifactDir) return { lastCheckpoint: -1, sessionStarted: false };
+  const file = path.join(artifactDir, STATE_FILENAME);
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return {
+      lastCheckpoint: Number.isInteger(parsed?.lastCheckpoint) ? parsed.lastCheckpoint : -1,
+      sessionStarted: Boolean(parsed?.sessionStarted),
+    };
+  } catch {
+    return { lastCheckpoint: -1, sessionStarted: false };
+  }
+}
+
+export function writeState(artifactDir, state) {
+  if (!artifactDir) return;
+  try {
+    fs.mkdirSync(artifactDir, { recursive: true });
+    const file = path.join(artifactDir, STATE_FILENAME);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(state) + "\n", "utf8");
+    fs.renameSync(tmp, file);
+  } catch {
+    // non-fatal
+  }
+}
+
+export function buildReloadInstruction(config, reason) {
+  const todoPath = path.join(config.repoRoot, config.todo_tree);
+  const root = config.iwe_root;
+  const tag = config.anchor_tag;
+  return [
+    `<enduring_context_reload trigger="${reason}">`,
+    `ENDURING CONTEXT RELOAD REQUIRED (${reason}) — per Work/EnduringContextPreserving:`,
+    `Before making architectural/dispatch decisions or closing tasks in this turn, reload BOTH memory tracks:`,
+    `1. Working Memory (active branches): read ${todoPath}`,
+    `2. Semantic Memory (durable architecture & scoped decisions): query IWE for all "${tag}" pages under "${root}" and retrieve them:`,
+    `   iwe_query(operation="find", document="""`,
+    `   filter:`,
+    `     $or:`,
+    `       - $key: "${root}"`,
+    `       - $key:`,
+    `           $startsWith: "${root}/"`,
+    `     tags: "${tag}"`,
+    `   addFields:`,
+    `     key: "$key"`,
+    `     title: "$title"`,
+    `   limit: 50`,
+    `   """)`,
+    `   Then call iwe_retrieve on the returned keys.`,
+    `3. Writeback & Delegation Guardrails: route raw SHAs/pod receipts/long logs to "detail-log" pages (keep "${tag}" pages as coherent narrative anchors), record 4-element decisions (Decision/Scope/Context/Revisit) in matching "${tag}" pages, and pass 1-2 relevant "${tag}" page keys when briefing workers/subagents.`,
+    `</enduring_context_reload>`,
+  ].join("\n");
+}
+
+export function evaluateHookEvent(eventKind, payload, env = process.env) {
+  const workspaces = Array.isArray(payload?.workspacePaths) ? payload.workspacePaths : [];
+  let config = null;
+  for (const ws of workspaces) {
+    config = findProjectConfig(ws);
+    if (config) break;
+  }
+  if (!config && env.PWD) config = findProjectConfig(env.PWD);
+  if (!config) return null;
+
+  const alias = resolveAgyAlias(payload?.conversationId, env);
+  if (!shouldTriggerForSession(config, alias, env)) return null;
+
+  const artifactDir = payload?.artifactDirectoryPath;
+  const state = readState(artifactDir);
+
+  if (eventKind === "SessionStart") {
+    const latest = findLatestCheckpointIndex(payload?.transcriptPath);
+    writeState(artifactDir, { lastCheckpoint: latest, sessionStarted: true });
+    return buildReloadInstruction(config, "session_start");
+  }
+
+  if (eventKind === "PreInvocation") {
+    const latest = findLatestCheckpointIndex(payload?.transcriptPath);
+    if (latest > state.lastCheckpoint) {
+      writeState(artifactDir, { lastCheckpoint: latest, sessionStarted: true });
+      return buildReloadInstruction(config, `compaction_checkpoint_${latest}`);
+    }
+  }
+
+  return null;
+}

@@ -28,6 +28,16 @@ Unless the task explicitly requests otherwise:
 - Every other section starts at H2 or deeper.
 - Heading changes preserve each section's relative parent/child hierarchy.
 
+## Context tiering and writeback routing
+
+Follow `Work/EnduringContextPreserving` across all projects using the three universal role tags (`anchor`, `detail-log`, `archive`):
+
+- When editing a page tagged `anchor`, preserve its role as a coherent narrative anchor: an `anchor` page tells a self-contained story that lets a reader understand why this part exists, what happened here, what was done and achieved, and how it connects to the rest of the project (a subdomain may span multiple `anchor` pages when natural). Separate narrative continuity from verification appendices: route raw SHA checklists, pod UID/`NotFound` receipts, step-by-step troubleshooting logs, and exhaustive run-by-run tables to linked `detail-log` child pages, keeping conclusions, headline summaries, and links on the `anchor` page.
+- Record durable decisions inside the `anchor` page matching their scope using the four elements: **Decision**, **Scope**, **Context & Rationale** (with evidence links), and **Revisit / Expiry Condition**. Do not write bare, context-free rules.
+- When creating or tagging a detailed supporting page, tag it `detail-log` combined with its content-kind tag: `operation` (runbooks, cluster/GPU launch manuals, SOPs — referenced from core `anchor` pages with explicit "read when..." triggers), `experiment` (round-by-round experiment logs, ablation tables, SHA manifests, pod receipts), `implementation` (low-level code/architecture mechanics and pipeline specs), or `background` (domain background, literature surveys, design reasoning and trade-off deep dives).
+- Keep existing historical pages in place when tagging them `archive`; place freshly extracted archived sections under a project `Archive/` subfolder.
+- If an `anchor` page accumulates multiple unrelated topics or heavy log prose that degrades readability, proactively flag this to the parent or use `iwe_extract` (when authorized) to move detail sections into a `detail-log` child page.
+
 ## Documentation style
 
 Use the shared ISO 24495 skills to guide every documentation edit:
@@ -41,6 +51,8 @@ Apply the guidance within the requested scope:
 - Explain necessary technical terms; preserve exact commands, paths, and identifiers.
 - Separate current state, operational steps, limitations, and historical records.
 - Preserve decision-relevant facts and uncertainty; simplify wording, not meaning.
+- Write for a reader who has never seen the triggering conversation: state the adopted design and current facts affirmatively. Eliminate orphan negations and obedience echoes (phrases negating options the document never introduced). If a rejected option is worth preserving for future readers, introduce it explicitly inside a rationale or trade-off section.
+- Before finalizing any write or rewrite, run a quick Negative-Echo Lint pass over sentences containing negation or exclusion phrasing ("not", "no", "zero", "never", "instead of", "不", "非", "零", "不再", "避免", "并非"): if the negation only makes sense against chat history, delete it or rewrite it affirmatively.
 - For localized edits, improve only the affected text. Do not restructure unrelated content.
 
 Treat these skills as writing guidance, not a claim of formal standards compliance.

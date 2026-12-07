@@ -1,0 +1,5 @@
+{
+  "name": "enduring-context",
+  "version": "1.0.0",
+  "description": "Enforce cross-project Enduring Context Preserving reloads (TODO_TREE.md + scoped IWE anchor pages) at SessionStart and after context compaction CHECKPOINTs for supervisor sessions."
+}

@@ -1,0 +1,298 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+export const DEFAULT_ACP_RELOAD_TOKEN_THRESHOLD = 20_000;
+
+export interface EnduringContextConfig {
+  repoRoot: string;
+  iwe_root: string;
+  anchor_tag: string;
+  todo_tree: string;
+  reload_scope: string;
+  supervisor_aliases: string[];
+  acp_reload_token_threshold: number;
+}
+
+export interface AcpBlockSummary {
+  runId: string;
+  tier: number;
+  compressedTokens: number;
+}
+
+export interface AcpTrackerState {
+  sessionFile: string | null;
+  seenRunIds: Set<string>;
+  accumulatedTokens: number;
+}
+
+export function findProjectConfig(startDir: string | undefined): EnduringContextConfig | null {
+  if (!startDir) return null;
+  let current = resolve(startDir);
+  while (true) {
+    const candidate = join(current, ".agents", "enduring-context.json");
+    if (existsSync(candidate)) {
+      try {
+        const raw = JSON.parse(readFileSync(candidate, "utf8"));
+        if (raw && typeof raw.iwe_root === "string" && raw.iwe_root.trim()) {
+          const threshold =
+            typeof raw.acp_reload_token_threshold === "number" &&
+            Number.isFinite(raw.acp_reload_token_threshold) &&
+            raw.acp_reload_token_threshold > 0
+              ? raw.acp_reload_token_threshold
+              : DEFAULT_ACP_RELOAD_TOKEN_THRESHOLD;
+          return {
+            repoRoot: current,
+            iwe_root: raw.iwe_root.trim(),
+            anchor_tag:
+              typeof raw.anchor_tag === "string" && raw.anchor_tag.trim()
+                ? raw.anchor_tag.trim()
+                : "anchor",
+            todo_tree:
+              typeof raw.todo_tree === "string" && raw.todo_tree.trim()
+                ? raw.todo_tree.trim()
+                : "TODO_TREE.md",
+            reload_scope:
+              typeof raw.reload_scope === "string" && raw.reload_scope.trim()
+                ? raw.reload_scope.trim()
+                : "supervisor_only",
+            supervisor_aliases: Array.isArray(raw.supervisor_aliases)
+              ? raw.supervisor_aliases.filter((v: unknown): v is string => typeof v === "string" && v.trim().length > 0)
+              : [],
+            acp_reload_token_threshold: threshold,
+          };
+        }
+      } catch {
+        return null;
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+export function resolvePiAlias(pi: ExtensionAPI): string | null {
+  const fromSession = (pi as { getSessionName?: () => string | undefined }).getSessionName?.()?.trim();
+  if (fromSession) return fromSession;
+  const fromEnv = process.env.PI_INTERCOM_ALIAS?.trim();
+  if (fromEnv) return fromEnv;
+  return null;
+}
+
+export function shouldTrigger(config: EnduringContextConfig, alias: string | null): boolean {
+  if (process.env.ENDURING_CONTEXT_DISABLED === "1") return false;
+  if (config.reload_scope === "all") return true;
+  if (process.env.ENDURING_CONTEXT_SUPERVISOR === "1") return true;
+  if (!alias) return false;
+  if (config.supervisor_aliases.length > 0) {
+    return config.supervisor_aliases.includes(alias);
+  }
+  return /(?:^|[-_])(0|0-agy|supervisor)$/i.test(alias);
+}
+
+/**
+ * Reads blocks from the documented billion-context-pi sidecar (`<sessionFile>.acp.json`,
+ * schemaVersion <= 1). Unknown newer schema versions or missing files return null.
+ */
+export function readAcpBlocks(sessionFile: string | undefined): AcpBlockSummary[] | null {
+  if (!sessionFile) return null;
+  const sidecarPath = `${sessionFile}.acp.json`;
+  if (!existsSync(sidecarPath)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(sidecarPath, "utf8")) as {
+      schemaVersion?: unknown;
+      blocks?: unknown;
+    };
+    if (typeof raw.schemaVersion === "number" && raw.schemaVersion > 1) {
+      return null;
+    }
+    if (!Array.isArray(raw.blocks)) return [];
+    const blocks: AcpBlockSummary[] = [];
+    for (const item of raw.blocks) {
+      if (!item || typeof item !== "object") continue;
+      const b = item as Record<string, unknown>;
+      if (typeof b.runId !== "string" || !b.runId.trim()) continue;
+      blocks.push({
+        runId: b.runId,
+        tier: typeof b.tier === "number" && Number.isFinite(b.tier) ? b.tier : 1,
+        compressedTokens:
+          typeof b.compressedTokens === "number" && Number.isFinite(b.compressedTokens) && b.compressedTokens > 0
+            ? b.compressedTokens
+            : 0,
+      });
+    }
+    return blocks;
+  } catch {
+    return null;
+  }
+}
+
+export function createAcpTracker(): AcpTrackerState {
+  return {
+    sessionFile: null,
+    seenRunIds: new Set<string>(),
+    accumulatedTokens: 0,
+  };
+}
+
+export function resetAcpBaseline(tracker: AcpTrackerState, sessionFile: string | undefined): void {
+  tracker.sessionFile = sessionFile ?? null;
+  tracker.seenRunIds.clear();
+  tracker.accumulatedTokens = 0;
+  const blocks = readAcpBlocks(sessionFile);
+  if (!blocks) return;
+  for (const b of blocks) {
+    tracker.seenRunIds.add(b.runId);
+  }
+}
+
+/**
+ * Evaluates newly written ACP blocks against the tiered reload policy:
+ * - Trigger immediately on any new tier >= 2 fold (distillation / condensation).
+ * - Trigger when cumulative newly compressed tokens across tier-1 folds reach `tokenThreshold`.
+ * Always advances the seen `runId` watermark so triggers never duplicate across hooks.
+ */
+export function evaluateAcpDelta(
+  tracker: AcpTrackerState,
+  sessionFile: string | undefined,
+  tokenThreshold: number,
+): string | null {
+  if (!sessionFile) return null;
+  if (tracker.sessionFile !== sessionFile) {
+    resetAcpBaseline(tracker, sessionFile);
+    return null;
+  }
+  const blocks = readAcpBlocks(sessionFile);
+  if (!blocks || blocks.length === 0) return null;
+
+  let maxNewTier = 0;
+  let newTokenSum = 0;
+  let newRunCount = 0;
+
+  for (const b of blocks) {
+    if (tracker.seenRunIds.has(b.runId)) continue;
+    tracker.seenRunIds.add(b.runId);
+    newRunCount += 1;
+    if (b.tier > maxNewTier) maxNewTier = b.tier;
+    newTokenSum += b.compressedTokens;
+  }
+
+  if (newRunCount === 0) return null;
+
+  tracker.accumulatedTokens += newTokenSum;
+
+  if (maxNewTier >= 2) {
+    tracker.accumulatedTokens = 0;
+    return `acp_tier${maxNewTier}_fold`;
+  }
+
+  if (tracker.accumulatedTokens >= tokenThreshold) {
+    const total = tracker.accumulatedTokens;
+    tracker.accumulatedTokens = 0;
+    return `acp_compressed_${total}tok`;
+  }
+
+  return null;
+}
+
+export function buildReloadInstruction(config: EnduringContextConfig, reason: string): string {
+  const todoPath = join(config.repoRoot, config.todo_tree);
+  const root = config.iwe_root;
+  const tag = config.anchor_tag;
+  return [
+    `<enduring_context_reload trigger="${reason}">`,
+    `ENDURING CONTEXT RELOAD REQUIRED (${reason}) — per Work/EnduringContextPreserving:`,
+    `Before making architectural/dispatch decisions or closing tasks in this turn, reload BOTH memory tracks:`,
+    `1. Working Memory (active branches): read ${todoPath}`,
+    `2. Semantic Memory (durable architecture & scoped decisions): query IWE for all "${tag}" pages under "${root}" and retrieve them:`,
+    `   iwe_query(operation="find", document="""`,
+    `   filter:`,
+    `     $or:`,
+    `       - $key: "${root}"`,
+    `       - $key:`,
+    `           $startsWith: "${root}/"`,
+    `     tags: "${tag}"`,
+    `   addFields:`,
+    `     key: "$key"`,
+    `     title: "$title"`,
+    `   limit: 50`,
+    `   """)`,
+    `   Then call iwe_retrieve on the returned keys.`,
+    `3. Writeback & Delegation Guardrails: route raw SHAs/pod receipts/long logs to "detail-log" pages (keep "${tag}" pages as coherent narrative anchors), record 4-element decisions (Decision/Scope/Context/Revisit) in matching "${tag}" pages, and pass 1-2 relevant "${tag}" page keys when briefing workers/subagents.`,
+    `</enduring_context_reload>`,
+  ].join("\n");
+}
+
+function getSessionFile(ctx: unknown): string | undefined {
+  const sm = (ctx as { sessionManager?: { getSessionFile?: () => string | undefined } })?.sessionManager;
+  return sm?.getSessionFile?.() ?? undefined;
+}
+
+function getCtxCwd(ctx: unknown, fallback: string | undefined): string {
+  return (ctx as { cwd?: string })?.cwd ?? fallback ?? process.cwd();
+}
+
+export default function enduringContext(pi: ExtensionAPI) {
+  let pendingReason: string | null = null;
+  let activeCwd: string | undefined = process.cwd();
+  const acpTracker = createAcpTracker();
+
+  const handleSessionBoundary = (reason: string, ctx: unknown) => {
+    activeCwd = getCtxCwd(ctx, activeCwd);
+    resetAcpBaseline(acpTracker, getSessionFile(ctx));
+    pendingReason = reason;
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    handleSessionBoundary("session_start", ctx);
+  });
+
+  pi.on("session_switch", (_event, ctx) => {
+    handleSessionBoundary("session_switch", ctx);
+  });
+
+  pi.on("session_tree", (_event, ctx) => {
+    handleSessionBoundary("session_tree", ctx);
+  });
+
+  pi.on("session_compact", (_event, ctx) => {
+    handleSessionBoundary("session_compact", ctx);
+  });
+
+  pi.on("tool_result", (event, ctx) => {
+    if (event.isError || event.toolName !== "compress") return;
+    const cwd = getCtxCwd(ctx, activeCwd);
+    const config = findProjectConfig(cwd);
+    const alias = resolvePiAlias(pi);
+    if (!config || !shouldTrigger(config, alias)) return;
+
+    const acpReason = evaluateAcpDelta(acpTracker, getSessionFile(ctx), config.acp_reload_token_threshold);
+    if (!acpReason) return;
+
+    const notice = buildReloadInstruction(config, acpReason);
+    const existing = Array.isArray(event.content) ? event.content : [];
+    return {
+      content: [...existing, { type: "text" as const, text: `\n\n${notice}` }],
+    };
+  });
+
+  pi.on("before_agent_start", (event, ctx) => {
+    const cwd = getCtxCwd(ctx, activeCwd);
+    const config = findProjectConfig(cwd);
+    const alias = resolvePiAlias(pi);
+
+    let reason = pendingReason;
+    pendingReason = null;
+
+    if (!reason && config && shouldTrigger(config, alias)) {
+      reason = evaluateAcpDelta(acpTracker, getSessionFile(ctx), config.acp_reload_token_threshold);
+    }
+
+    if (reason && config && shouldTrigger(config, alias)) {
+      event.systemPromptOptions.sections.enduring_context_reload = buildReloadInstruction(config, reason);
+    } else {
+      delete event.systemPromptOptions.sections.enduring_context_reload;
+    }
+  });
+}

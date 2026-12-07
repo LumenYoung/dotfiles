@@ -59,7 +59,7 @@ When a child fails solely due to its runtime deadline, inspect its status and pa
 
 Write handoffs and durable artifacts for the recipient's task, not as a recap of the conversation. Preserve the context they need to act or understand correctly, including relevant constraints, rationale, evidence, and uncertainty.
 
-Apply user corrections to your understanding; do not automatically carry the correction history or rejected interpretation into the output. Include past failures, alternatives, or negative statements only when they still explain the current system or affect the recipient's decisions or next actions—not merely because they were discussed or emphasized.
+Apply user corrections to your understanding; do not automatically carry the correction history or rejected interpretation into the output. Write durable text as if the reader has never seen this conversation: state the adopted design and current state affirmatively rather than defining them by negation. Avoid orphan negations or obedience echoes (such as emphasizing that an unmentioned option is excluded or zero-added) that only make sense against chat history. When a rejected alternative is genuinely worth preserving so future readers do not re-propose it, introduce the alternative explicitly inside a rationale or trade-off section and explain why it was not adopted.
 
 Before finalizing, check both: what missing context would force the recipient to guess, and what included detail serves only to recount this session?
 
