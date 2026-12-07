@@ -109,7 +109,7 @@ const ipcServer = startIpcServer(ipcSocketPath, async (req) => {
       return runtime.getIdentitySnapshot();
     case "drain_inbox":
       return {
-        items: runtime.drainInbox(),
+        items: runtime.drainInbox({ onlyIfWakePending: Boolean(req.onlyIfWakePending) }),
         identity: runtime.getIdentitySnapshot(),
       };
     default:

@@ -14,13 +14,6 @@
         "timeout": 5
       }
     ],
-    "PostInvocation": [
-      {
-        "type": "command",
-        "command": "node ./src/hook-runner.mjs",
-        "timeout": 5
-      }
-    ],
     "Stop": [
       {
         "type": "command",

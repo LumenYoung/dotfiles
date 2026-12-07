@@ -335,8 +335,9 @@ export class AgyIntercomRuntime {
     }
   }
 
-  drainInbox() {
+  drainInbox({ onlyIfWakePending = false } = {}) {
     if (this.inbox.length === 0) return [];
+    if (onlyIfWakePending && !this.hasWakePendingInbox()) return [];
     const items = this.inbox.splice(0, this.inbox.length);
     this.wakeAttempts = 0;
     const now = Date.now();

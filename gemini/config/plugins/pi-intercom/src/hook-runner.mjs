@@ -128,24 +128,14 @@ async function main() {
     return;
   }
 
-  if (event === "PostInvocation") {
-    try {
-      const drained = await sendIpcRequest(socketPath, { op: "drain_inbox", ...meta });
-      if (!drained?.ignored && Array.isArray(drained?.items) && drained.items.length > 0) {
-        writeHookOutput({
-          injectSteps: [{ userMessage: formatInboundMessages(drained.items) }],
-        });
-        return;
-      }
-    } catch {}
-    writeHookOutput({});
-    return;
-  }
-
   if (event === "Stop") {
     try {
       if (payload.terminationReason === "NO_TOOL_CALL" && !payload.continuationActive) {
-        const drained = await sendIpcRequest(socketPath, { op: "drain_inbox", ...meta });
+        const drained = await sendIpcRequest(socketPath, {
+          op: "drain_inbox",
+          onlyIfWakePending: true,
+          ...meta,
+        });
         if (drained?.ignored) {
           writeHookOutput({});
           return;
