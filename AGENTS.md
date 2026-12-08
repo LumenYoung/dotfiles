@@ -95,6 +95,10 @@ relocation outside skill roots.
   - `pi-intercom`: native `pi-intercom` broker integration (MCP server, hooks, `/alias`, Herdr idle wake)
   - `iwe`: IWE MCP stdio→HTTP proxy (reads endpoint/token env from `~/.config/mcp/mcp.json`, no secrets in git), IWE workflow rules, and `iwe-searcher`/`iwe-page-editor` subagents
   - `global-rules`: universal agent guidelines ported from `pi-agent/AGENTS.md`
+  - `enduring-context`: SessionStart & post-compaction CHECKPOINT reload hooks for supervisor sessions (supports alias/env matching and `agy --agent supervisor`)
+  - `herdr-context`: read-only Herdr environment verification and adapter guidance at SessionStart
+- Antigravity (`agy`) managed custom main agents under `gemini/config/agents/`:
+  - `supervisor/agent.md`: `agy --agent supervisor` compaction-proof Agent Team Supervisor main agent (preloads `open-branch-tracker` and `enduring-context-curator`, keeps full native + MCP + IWE subagent toolset); paired with Pi's `pi-agent/extensions/supervisor-role.ts` (`/assign-supervisor` & `/unassign-supervisor`)
 - Antigravity (`agy`) local-only settings: keep `trustedWorkspaces` intact in the local working tree of `gemini/antigravity-cli/settings.json` (do not delete it locally), and never stage, commit, or push `trustedWorkspaces` entries to git.
 
 Update this document whenever the skills layout or propagation rules change.

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { evaluateHookEvent } from "../src/enduring-context.mjs";
+import { evaluateHookEvent, shouldTriggerForSession } from "../src/enduring-context.mjs";
 
 function makeTempProject(configObj) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ec-test-"));
@@ -83,4 +83,18 @@ test("fires on SessionStart and exactly once per new CHECKPOINT in PreInvocation
   fs.appendFileSync(transcript, '{"step_index":745,"type":"CHECKPOINT"}\n', "utf8");
   const compactMsg2 = evaluateHookEvent("PreInvocation", payload, env);
   assert.ok(compactMsg2 && compactMsg2.includes('trigger="compaction_checkpoint_745"'));
+});
+
+test("triggers for agy --agent supervisor even before an intercom alias is set", () => {
+  const cfg = {
+    iwe_root: "ProjRoot",
+    anchor_tag: "anchor",
+    todo_tree: "TODO_TREE.md",
+    reload_scope: "supervisor_only",
+    supervisor_aliases: ["proj-0", "proj-0-agy"],
+  };
+  assert.equal(shouldTriggerForSession(cfg, null, {}, false), false);
+  assert.equal(shouldTriggerForSession(cfg, null, {}, true), true);
+  assert.equal(shouldTriggerForSession(cfg, "proj-2", {}, true), true);
+  assert.equal(shouldTriggerForSession(cfg, null, { ENDURING_CONTEXT_DISABLED: "1" }, true), false);
 });

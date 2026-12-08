@@ -65,11 +65,40 @@ export function resolveAgyAlias(conversationId, env = process.env) {
   return null;
 }
 
-export function shouldTriggerForSession(config, alias, env = process.env) {
+export function isSupervisorAgentProcess(startPid = process.pid) {
+  let pid = startPid;
+  for (let depth = 0; depth < 8 && pid > 1; depth += 1) {
+    try {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      const argv = cmdline.split("\0").filter(Boolean);
+      const bin = argv[0] ? path.basename(argv[0]) : "";
+      if (bin === "agy") {
+        for (let i = 1; i < argv.length; i += 1) {
+          if (argv[i] === "--agent" && argv[i + 1] === "supervisor") return true;
+          if (argv[i] === "--agent=supervisor") return true;
+        }
+        return false;
+      }
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      const rparen = stat.lastIndexOf(")");
+      if (rparen === -1) break;
+      const fields = stat.slice(rparen + 2).split(" ");
+      const ppid = Number(fields[1]);
+      if (!Number.isInteger(ppid) || ppid <= 1 || ppid === pid) break;
+      pid = ppid;
+    } catch {
+      break;
+    }
+  }
+  return false;
+}
+
+export function shouldTriggerForSession(config, alias, env = process.env, isSupervisorAgent = false) {
   if (!config) return false;
   if (env.ENDURING_CONTEXT_DISABLED === "1") return false;
   if (config.reload_scope === "all") return true;
   if (env.ENDURING_CONTEXT_SUPERVISOR === "1") return true;
+  if (isSupervisorAgent) return true;
   if (!alias) return false;
   if (config.supervisor_aliases.length > 0) {
     return config.supervisor_aliases.includes(alias);
@@ -166,7 +195,8 @@ export function evaluateHookEvent(eventKind, payload, env = process.env) {
   if (!config) return null;
 
   const alias = resolveAgyAlias(payload?.conversationId, env);
-  if (!shouldTriggerForSession(config, alias, env)) return null;
+  const isSupervisorAgent = isSupervisorAgentProcess();
+  if (!shouldTriggerForSession(config, alias, env, isSupervisorAgent)) return null;
 
   const artifactDir = payload?.artifactDirectoryPath;
   const state = readState(artifactDir);

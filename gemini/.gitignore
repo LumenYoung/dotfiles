@@ -1,5 +1,8 @@
 antigravity-cli/*
 !antigravity-cli/settings.json
 config/*
+!config/agents/
+config/agents/*
+!config/agents/supervisor/
 !config/plugins/
 !config/skills/

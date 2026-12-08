@@ -80,10 +80,34 @@ export function resolvePiAlias(pi: ExtensionAPI): string | null {
   return null;
 }
 
-export function shouldTrigger(config: EnduringContextConfig, alias: string | null): boolean {
+export function isAssignedSupervisorSession(ctx: unknown): boolean {
+  const sm = (
+    ctx as {
+      sessionManager?: {
+        getBranch?: () => Array<{ type?: string; customType?: string; data?: { active?: unknown } }>;
+        getEntries?: () => Array<{ type?: string; customType?: string; data?: { active?: unknown } }>;
+      };
+    }
+  )?.sessionManager;
+  const entries = sm?.getBranch?.() ?? sm?.getEntries?.() ?? [];
+  let active = false;
+  for (const entry of entries) {
+    if (entry?.type === "custom" && entry.customType === "supervisor-role") {
+      active = entry.data?.active === true;
+    }
+  }
+  return active;
+}
+
+export function shouldTrigger(
+  config: EnduringContextConfig,
+  alias: string | null,
+  assignedSupervisor = false,
+): boolean {
   if (process.env.ENDURING_CONTEXT_DISABLED === "1") return false;
   if (config.reload_scope === "all") return true;
   if (process.env.ENDURING_CONTEXT_SUPERVISOR === "1") return true;
+  if (assignedSupervisor) return true;
   if (!alias) return false;
   if (config.supervisor_aliases.length > 0) {
     return config.supervisor_aliases.includes(alias);
@@ -265,7 +289,8 @@ export default function enduringContext(pi: ExtensionAPI) {
     const cwd = getCtxCwd(ctx, activeCwd);
     const config = findProjectConfig(cwd);
     const alias = resolvePiAlias(pi);
-    if (!config || !shouldTrigger(config, alias)) return;
+    const assigned = isAssignedSupervisorSession(ctx);
+    if (!config || !shouldTrigger(config, alias, assigned)) return;
 
     const acpReason = evaluateAcpDelta(acpTracker, getSessionFile(ctx), config.acp_reload_token_threshold);
     if (!acpReason) return;
@@ -281,15 +306,16 @@ export default function enduringContext(pi: ExtensionAPI) {
     const cwd = getCtxCwd(ctx, activeCwd);
     const config = findProjectConfig(cwd);
     const alias = resolvePiAlias(pi);
+    const assigned = isAssignedSupervisorSession(ctx);
 
     let reason = pendingReason;
     pendingReason = null;
 
-    if (!reason && config && shouldTrigger(config, alias)) {
+    if (!reason && config && shouldTrigger(config, alias, assigned)) {
       reason = evaluateAcpDelta(acpTracker, getSessionFile(ctx), config.acp_reload_token_threshold);
     }
 
-    if (reason && config && shouldTrigger(config, alias)) {
+    if (reason && config && shouldTrigger(config, alias, assigned)) {
       event.systemPromptOptions.sections.enduring_context_reload = buildReloadInstruction(config, reason);
     } else {
       delete event.systemPromptOptions.sections.enduring_context_reload;
