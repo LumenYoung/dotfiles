@@ -43,7 +43,13 @@ Record durable architectural, data, or process decisions inside the matching sco
 ### Step 1 — Read-Only Inventory & Health Audit
 1. Bootstrap IWE access via `iwe-kb-bootstrap` (retrieve `AGENTS` and the active profile).
 2. Run the project-scoped inventory query (Section 3, Query A) to list every page under `<IWE_ROOT>` with path, line count, date, tags, and H2 headings.
-3. Read the project root page, main architecture page(s), and any oversized or outdated pages. Flag five common decay patterns:
+3. **Full Anchor Re-Read (No Token Caps):** When the user asks to clean up or audit the core pages, run Query B to discover every `anchor` page and retrieve **all `anchor` pages in full** via `iwe_retrieve` **without `max_document_tokens` or `max_tokens` caps** (batch keys across multiple calls rather than truncating).
+4. **Evaluate every `anchor` page through four explicit diagnostic questions:**
+   1. **Current relevance:** Is what is mentioned here still important? If not, is there a clearer framing that hides currently irrelevant details?
+   2. **Passed decision points:** Which decision gates or milestones have already passed and can now be retired or condensed into the adopted outcome?
+   3. **Foldable details vs. core design preservation:** Which experimental procedures, round-by-round ablations, SHAs, and run logs should be folded into `detail-log` or `Archive/` pages? **Hard preservation boundary:** when demoting or splitting an `anchor` (for example, moving a finished PoC line into `detail-log`), **only fold out its experimental process and historical logs** — its **unambiguous core design, motivation/starting point, and active contract** MUST be extracted cleanly into an active core `anchor` (under `System Design/` or a dedicated core design `anchor`) rather than reduced to a vague one-liner.
+   4. **Obsolete or contradictory state:** Which designs, numbers, parameter counts, or active-baseline claims are already obsolete or mutually contradictory across `anchor` pages?
+5. Cross-check against five structural decay patterns:
    - **Competing entrypoints** (e.g., root page, old plan page, and design page all claiming to be the hub).
    - **Stale live-status boards** inside architecture `anchor` pages (belongs in `TODO_TREE.md`).
    - **Narrative bloat** (`anchor` pages mixing story prose with raw SHA checklists, pod logs, or exhaustive per-run tables).
