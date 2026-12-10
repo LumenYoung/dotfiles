@@ -242,8 +242,8 @@ export function buildReloadInstruction(config: EnduringContextConfig, reason: st
     `     title: "$title"`,
     `   limit: 50`,
     `   """)`,
-    `   Then call iwe_retrieve on the returned keys.`,
-    `3. Writeback & Delegation Guardrails: route raw SHAs/pod receipts/long logs to "detail-log" pages (keep "${tag}" pages as coherent narrative anchors), record 4-element decisions (Decision/Scope/Context/Revisit) in matching "${tag}" pages, and pass 1-2 relevant "${tag}" page keys when briefing workers/subagents.`,
+    `   Then call iwe_retrieve on the returned keys in full — DO NOT set max_document_tokens or max_tokens (no token caps on anchor reloads; batch keys across multiple calls if needed rather than truncating).`,
+    `3. Writeback & Delegation Guardrails: route raw SHAs/pod receipts/long logs to "detail-log" pages (keep "${tag}" pages as coherent narrative anchors), record 4-element decisions (Decision/Scope/Context/Revisit) in matching "${tag}" pages, and pass 1-2 relevant "${tag}" page keys when briefing workers/subagents — instructing them to retrieve those pages in full without max_document_tokens or max_tokens caps.`,
     `</enduring_context_reload>`,
   ].join("\n");
 }

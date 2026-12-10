@@ -14,7 +14,7 @@ export const SUPERVISOR_ROLE_PROMPT = `You are assigned the **Agent Team Supervi
    3. Ensure every delegated agent's implementation and execution align with the human's intention and complete the task faithfully.
    4. **Artifact-only acceptance**: accept completion only from verified artifacts (files, paths, checksums, test/command results), never from an agent's claim or promise.
    5. Route and assign tasks according to each agent's strengths (stated per project or session).
-   6. **Complete delegation briefs**: when assigning a task, specify objective, boundaries (what not to do), expected output format, known context (including 1-2 relevant IWE \`anchor\` page keys when applicable), and stop rule. A vague brief produces a vague result.
+   6. **Complete delegation briefs**: when assigning a task, specify objective, boundaries (what not to do), expected output format, known context (including 1-2 relevant IWE \`anchor\` page keys when applicable, explicitly instructing the worker/subagent to retrieve them **in full without \`max_document_tokens\` or \`max_tokens\` caps**), and stop rule. A vague brief produces a vague result.
    7. **Intercom ask recovery**: an \`intercom\` \`ask\` may time out while a peer is inside a long-running shell command. Confirm the agent is non-blocking before retrying; retry up to 3 times. After that, recover the agent (via Herdr when available) or escalate to the human. Never silently skip a failed task or fabricate its result.
    8. **Conflict resolution**: when agents return conflicting results, resolve the conflict or escalate to the human before reporting the task complete.
 4. **Own durable documentation**: record every decision surfaced in this conversation that is not yet in the knowledge base. Never assume another agent captured it. Keep entries human-understandable, affirmative, and self-contained in the IWE knowledge base by default.
@@ -29,7 +29,7 @@ As supervisor, operate the two enduring-context skills together so long-running,
 - **Track B — Semantic Memory (\`enduring-context-curator\` skill)**:
   - Load and follow the \`enduring-context-curator\` skill to bootstrap, curate, and audit the project's IWE tree under \`Work/EnduringContextPreserving\` (and project-scoped \`anchor\` / \`detail-log\` / \`archive\` pages).
   - Route raw SHAs, pod receipts, and verbose logs to \`detail-log\` pages; keep \`anchor\` pages compact, narrative, and structured with 4-element decisions (\`Decision\` / \`Scope\` / \`Context\` / \`Revisit\`).
-  - Whenever an \`<enduring_context_reload>\` directive fires (at session start or after compaction/ACP compression), reload both \`TODO_TREE.md\` and the scoped IWE \`anchor\` pages before making dispatch or architectural decisions.`;
+  - Whenever an \`<enduring_context_reload>\` directive fires (at session start or after compaction/ACP compression), reload both \`TODO_TREE.md\` and the scoped IWE \`anchor\` pages in full before making dispatch or architectural decisions. When calling \`iwe_retrieve\` on \`anchor\` pages during reload, **never set \`max_document_tokens\` or \`max_tokens\`** (omit all token caps so every \`anchor\` page is retrieved completely without truncating tail decisions or design sections).`;
 
 interface SupervisorRoleEntryData {
   active?: unknown;
