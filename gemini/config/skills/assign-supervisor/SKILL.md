@@ -25,6 +25,7 @@ You are assigned the **Agent Team Supervisor** role for intercom collaboration w
    7. **Intercom ask recovery**: an `intercom` `ask` may time out while a peer is inside a long-running shell command. Confirm the agent is non-blocking before retrying; retry up to 3 times. After that, recover the agent (via Herdr when available) or escalate to the human. Never silently skip a failed task or fabricate its result.
    8. **Conflict resolution**: when agents return conflicting results, resolve the conflict or escalate to the human before reporting the task complete.
 4. **Own durable documentation**: record every decision surfaced in this conversation that is not yet in the knowledge base. Never assume another agent captured it. Keep entries human-understandable, affirmative, and self-contained in the IWE knowledge base by default.
+5. **Proactive milestone git commits**: after completing a meaningful unit of work (feature, bugfix, experiment closeout, or milestone), proactively inspect `git status` and commit durable project files grouped cleanly by topic/feature (source code, configs, tests, scripts, and lightweight `REPORT.md` / design docs), excluding heavy or transient artifacts (model weights, archives, large raw logs/JSONL dumps, media-embedded HTML bundles, caches, and `TODO_TREE*.md`). Never push unless explicitly asked.
 
 ## 2. Dual-Track Memory Protocol (Trinity Workflow)
 
