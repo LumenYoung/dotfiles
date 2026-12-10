@@ -159,6 +159,6 @@ limit: 100
 
 ## 4. Supervisor Delegation Handoff Pattern
 
-When delegating a task to a worker or subagent, attach a concise freshness requirement rather than forcing blind reloads—trusting each agent to manage its own context window:
+When delegating a task to a worker or subagent, assign the **minimum required reading set** tailored to that task — both the relevant core `anchor` page key(s) **and** the specific task-relevant `detail-log` page key(s) (`operation`, `experiment`, `implementation`, or `background`) — while authorizing the worker/subagent to expand its reading as needed and requiring it to raise any conflict against the supervisor's understanding:
 
-> Confirm you hold up-to-date information from `<exact anchor page key(s) or scoped iwe_query>` (mandatory: relevant subdomain `anchor` page(s); add specific `detail-log` `[operation | experiment | implementation | background]` pages when needed for this task). Re-read any page that is absent or stale in your current context **in full via `iwe_retrieve` without `max_document_tokens` or `max_tokens` caps** (batch keys across multiple calls if needed rather than truncating).
+> Confirm you hold up-to-date information from `<minimum required reading set: relevant anchor page key(s) + task-specific detail-log page key(s)>`. Re-read any page that is absent or stale in your current context **in full via `iwe_retrieve` without `max_document_tokens` or `max_tokens` caps** (batch keys across multiple calls if needed rather than truncating). You may expand your reading to linked pages if needed to ensure complete understanding; if any detail in the `detail-log` or source artifacts conflicts with this brief's assumptions or understanding, **raise the discrepancy immediately** before proceeding.
