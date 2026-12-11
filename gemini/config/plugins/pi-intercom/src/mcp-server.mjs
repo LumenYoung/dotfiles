@@ -101,9 +101,12 @@ const ipcServer = startIpcServer(ipcSocketPath, async (req) => {
     case "set_status":
       runtime.setStatus(req.status);
       return runtime.getIdentitySnapshot();
-    case "set_alias":
+    case "set_alias": {
       await runtime.ensureConnected();
-      return runtime.setAlias(req.name);
+      const res = runtime.setAlias(req.name);
+      runtime.syncTitleIfAliased().catch(() => {});
+      return res;
+    }
     case "status":
       await runtime.ensureConnected();
       return runtime.getIdentitySnapshot();

@@ -16,12 +16,20 @@ import {
   readProcCwd,
   readSessionMeta,
   saveAlias,
+  writeSessionMeta,
 } from "./state.mjs";
 import { probeHerdrTerminal, triggerHerdrIdleWake } from "./wake.mjs";
+import { getLsConfig, syncConversationTitle } from "./conversation-title.mjs";
+import { recordAgyHerdrResume } from "./herdr-resume.mjs";
 
 export class AgyIntercomRuntime {
-  constructor(env = process.env) {
+  constructor(
+    env = process.env,
+    { fetchImpl = globalThis.fetch, enablePresencePoll = true, readMainCid = readMainConversationId } = {},
+  ) {
     this.env = env;
+    this.fetchImpl = fetchImpl;
+    this.readMainCid = readMainCid;
     this.agyPid = findAgyRootPid();
     this.client = new IntercomBrokerClient();
     this.sessionId = randomUUID();
@@ -30,9 +38,13 @@ export class AgyIntercomRuntime {
     this.model = "antigravity";
     this.status = "idle";
     this.startedAt = Date.now();
-    this.explicitAlias = env.AGY_INTERCOM_ALIAS?.trim() || null;
-    this.alias = this.explicitAlias || defaultFallbackAlias(this.cwd);
-    this.runtimeFallbackAlias = !this.explicitAlias;
+    this.pendingAlias = env.AGY_INTERCOM_ALIAS?.trim() || null;
+    this.alias = this.pendingAlias || defaultFallbackAlias(this.cwd);
+    this.runtimeFallbackAlias = !this.pendingAlias;
+
+    const lsConfig = getLsConfig(env);
+    this.lsAddress = lsConfig?.lsAddress || null;
+    this.csrfToken = lsConfig?.csrfToken || null;
 
     this.inbox = []; // { from, message, receivedAt, wantsWake }
     this.pendingAsks = new Map(); // messageId -> { from, message, receivedAt }
@@ -40,6 +52,7 @@ export class AgyIntercomRuntime {
     this.inboxWaiters = new Set(); // { resolve, timer }
     this.wakeTimer = null;
     this.staleThinkingTimer = null;
+    this.presencePollTimer = null;
     this.wakeAttempts = 0;
     this.lastWake = null;
     this.reconnectTimer = null;
@@ -50,27 +63,95 @@ export class AgyIntercomRuntime {
 
     this.loadInitialMeta();
     this.bindClientEvents();
+    if (enablePresencePoll) {
+      this.presencePollTimer = setInterval(() => this.refreshConversationFromPresence(), 2_000);
+      this.presencePollTimer.unref?.();
+    }
+  }
+
+  persistMetaState() {
+    if (!this.conversationId) return;
+    try {
+      const existing = readSessionMeta(this.agyPid, this.env) || {};
+      writeSessionMeta(
+        {
+          ...existing,
+          conversationId: this.conversationId,
+          cwd: this.cwd,
+          modelName: this.model,
+          alias: this.alias,
+          runtimeFallbackAlias: this.runtimeFallbackAlias,
+        },
+        this.agyPid,
+        this.env,
+      );
+      recordAgyHerdrResume({
+        conversationId: this.conversationId,
+        alias: this.runtimeFallbackAlias ? null : this.alias,
+        cwd: this.cwd,
+        agyPid: this.agyPid,
+        env: this.env,
+      });
+    } catch {
+      // Non-fatal; never fail runtime on disk metadata write.
+    }
+  }
+
+  bindConversation(cid) {
+    if (!cid || cid === this.conversationId) return false;
+    const prevCid = this.conversationId;
+    const prevAlias = this.alias;
+    const prevFallback = this.runtimeFallbackAlias;
+    this.conversationId = cid;
+
+    if (!prevCid && this.pendingAlias) {
+      this.alias = this.pendingAlias;
+      this.runtimeFallbackAlias = false;
+      this.pendingAlias = null;
+      saveAlias(cid, this.alias, this.env);
+    } else {
+      const saved = getSavedAlias(cid, this.env);
+      if (saved) {
+        this.alias = saved;
+        this.runtimeFallbackAlias = false;
+      } else {
+        this.alias = defaultFallbackAlias(this.cwd);
+        this.runtimeFallbackAlias = true;
+      }
+    }
+    this.persistMetaState();
+    return this.alias !== prevAlias || this.runtimeFallbackAlias !== prevFallback;
+  }
+
+  refreshConversationFromPresence({ syncTitle = true } = {}) {
+    if (this.stopped) return false;
+    const mainCid = this.readMainCid(this.agyPid);
+    if (!mainCid || mainCid === this.conversationId) return false;
+    const changed = this.bindConversation(mainCid);
+    if (changed && this.client.isConnected()) {
+      this.client.updatePresence({
+        name: this.alias,
+        runtimeFallbackAlias: this.runtimeFallbackAlias,
+      });
+    }
+    if (syncTitle && !this.runtimeFallbackAlias) {
+      this.syncTitleIfAliased().catch(() => {});
+    }
+    return changed;
   }
 
   loadInitialMeta() {
-    const mainCid = readMainConversationId(this.agyPid);
+    const mainCid = this.readMainCid(this.agyPid);
     const meta = readSessionMeta(this.agyPid, this.env);
     if (meta?.cwd) this.cwd = meta.cwd;
     if (meta?.modelName) this.model = meta.modelName;
     const cid = mainCid || meta?.conversationId || null;
     if (cid) {
-      this.conversationId = cid;
-      if (!this.explicitAlias) {
-        const saved = getSavedAlias(cid, this.env);
-        if (saved) {
-          this.alias = saved;
-          this.runtimeFallbackAlias = false;
-        } else {
-          this.alias = defaultFallbackAlias(this.cwd);
-          this.runtimeFallbackAlias = true;
-        }
+      this.bindConversation(cid);
+      if (!this.runtimeFallbackAlias) {
+        this.syncTitleIfAliased().catch(() => {});
       }
-    } else if (!this.explicitAlias && meta?.cwd) {
+    } else if (!this.pendingAlias && meta?.cwd) {
       this.alias = defaultFallbackAlias(this.cwd);
       this.runtimeFallbackAlias = true;
     }
@@ -78,7 +159,7 @@ export class AgyIntercomRuntime {
 
   isSubagentEvent({ conversationId, artifactDirectoryPath } = {}) {
     if (!conversationId) return false;
-    const mainCid = readMainConversationId(this.agyPid);
+    const mainCid = this.readMainCid(this.agyPid);
     if (mainCid) {
       return conversationId !== mainCid;
     }
@@ -136,6 +217,7 @@ export class AgyIntercomRuntime {
 
     this.connectingPromise = (async () => {
       try {
+        this.refreshConversationFromPresence({ syncTitle: false });
         await this.client.connect(this.buildRegistration(), this.sessionId);
         this.sessionId = this.client.sessionId || this.sessionId;
         this.reconnectDelayMs = 1_000;
@@ -265,13 +347,19 @@ export class AgyIntercomRuntime {
     this.staleThinkingTimer.unref?.();
   }
 
-  async syncSessionMeta({ conversationId, cwd, modelName } = {}) {
+  async syncSessionMeta({ conversationId, cwd, modelName, lsAddress, csrfToken } = {}) {
     let changed = false;
     let cwdChanged = false;
+    const hadLsConfig = Boolean(this.lsAddress && this.csrfToken);
+    if (lsAddress && csrfToken) {
+      this.lsAddress = lsAddress;
+      this.csrfToken = csrfToken;
+    }
+    const gainedLsConfig = !hadLsConfig && Boolean(this.lsAddress && this.csrfToken);
     if (cwd && cwd !== this.cwd) {
       this.cwd = cwd;
       cwdChanged = true;
-      if (this.runtimeFallbackAlias && !this.explicitAlias) {
+      if (this.runtimeFallbackAlias && !this.pendingAlias) {
         this.alias = defaultFallbackAlias(cwd);
         changed = true;
       }
@@ -280,19 +368,11 @@ export class AgyIntercomRuntime {
       this.model = modelName;
       changed = true;
     }
-    if (conversationId && conversationId !== this.conversationId) {
-      this.conversationId = conversationId;
-      if (!this.explicitAlias) {
-        const saved = getSavedAlias(conversationId, this.env);
-        if (saved && saved !== this.alias) {
-          this.alias = saved;
-          this.runtimeFallbackAlias = false;
-          changed = true;
-        }
-      } else {
-        saveAlias(conversationId, this.alias, this.env);
-      }
+    const prevCid = this.conversationId;
+    if (conversationId && this.bindConversation(conversationId)) {
+      changed = true;
     }
+    const cidSwitched = Boolean(conversationId && conversationId !== prevCid);
     if (cwdChanged && this.client.isConnected()) {
       // Broker presence updates do not mutate cwd; re-register with the same sessionId.
       await this.client.disconnect();
@@ -304,18 +384,38 @@ export class AgyIntercomRuntime {
         model: this.model,
       });
     }
+    if ((gainedLsConfig || cidSwitched) && !this.runtimeFallbackAlias) {
+      this.syncTitleIfAliased().catch(() => {});
+    }
     return this.getIdentitySnapshot();
+  }
+
+  async syncTitleIfAliased() {
+    if (this.runtimeFallbackAlias || !this.alias || !this.conversationId || !this.lsAddress || !this.csrfToken) {
+      return { updated: false, reason: "not_aliased_or_missing_config" };
+    }
+    return syncConversationTitle({
+      conversationId: this.conversationId,
+      title: this.alias,
+      lsAddress: this.lsAddress,
+      csrfToken: this.csrfToken,
+      fetchImpl: this.fetchImpl,
+    });
   }
 
   setAlias(name) {
     const trimmed = String(name ?? "").trim();
     if (!trimmed) throw new Error("Alias cannot be empty.");
+    this.refreshConversationFromPresence({ syncTitle: false });
     const previous = this.alias;
     this.alias = trimmed;
-    this.explicitAlias = trimmed;
     this.runtimeFallbackAlias = false;
     if (this.conversationId) {
+      this.pendingAlias = null;
       saveAlias(this.conversationId, trimmed, this.env);
+      this.persistMetaState();
+    } else {
+      this.pendingAlias = trimmed;
     }
     if (this.client.isConnected()) {
       this.client.updatePresence({ name: trimmed, runtimeFallbackAlias: false });
@@ -329,9 +429,14 @@ export class AgyIntercomRuntime {
     if (this.client.isConnected()) {
       this.client.updatePresence({ status });
     }
-    if (status === "idle" && this.hasWakePendingInbox()) {
-      this.wakeAttempts = 0;
-      this.scheduleIdleWake(300);
+    if (status === "idle") {
+      if (!this.runtimeFallbackAlias) {
+        this.syncTitleIfAliased().catch(() => {});
+      }
+      if (this.hasWakePendingInbox()) {
+        this.wakeAttempts = 0;
+        this.scheduleIdleWake(300);
+      }
     }
   }
 
@@ -364,6 +469,7 @@ export class AgyIntercomRuntime {
   }
 
   getIdentitySnapshot() {
+    this.refreshConversationFromPresence({ syncTitle: false });
     return {
       connected: this.client.isConnected(),
       sessionId: this.sessionId,
@@ -385,6 +491,7 @@ export class AgyIntercomRuntime {
     this.stopped = true;
     if (this.wakeTimer) clearTimeout(this.wakeTimer);
     if (this.staleThinkingTimer) clearTimeout(this.staleThinkingTimer);
+    if (this.presencePollTimer) clearInterval(this.presencePollTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     for (const [msgId, waiter] of this.askWaiters) {
       clearTimeout(waiter.timer);

@@ -1,8 +1,48 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { WAKE_PROMPT } from "./state.mjs";
 
 const SAFE_WAKE_STATES = new Set([null, "idle", "done", "error"]);
 const TUI_MODAL_RE = /\b(?:esc\s+(?:Cancel|back|close)|enter\s+(?:View|Select|Confirm))\b|↑\/↓\s+(?:Navigate|scroll)/i;
+const PROMPT_DIVIDER_RE = /^\s*─{10,}\s*$/;
+
+export function isAgyVimModeEnabled(env = process.env) {
+  const appDataDir = env.ANTIGRAVITY_APP_DATA_DIR?.trim() || path.join(os.homedir(), ".gemini", "antigravity-cli");
+  const settingsPath = path.join(appDataDir, "settings.json");
+  try {
+    const parsed = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
+    return parsed?.editorMode === "vim";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Inspect the bottom terminal lines rendered by `agy` and check whether the
+ * active prompt box (between the last two horizontal dividers) contains ONLY
+ * an unsubmitted WAKE_PROMPT — never a modal and never a user's own draft.
+ */
+export function hasUnsubmittedWakePrompt(screenText, wakePrompt = WAKE_PROMPT) {
+  if (typeof screenText !== "string" || !screenText) return false;
+  if (TUI_MODAL_RE.test(screenText)) return false;
+  const lines = screenText.split(/\r?\n/);
+  const dividerIndices = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (PROMPT_DIVIDER_RE.test(lines[i])) dividerIndices.push(i);
+  }
+  if (dividerIndices.length < 2) return false;
+  const start = dividerIndices[dividerIndices.length - 2] + 1;
+  const end = dividerIndices[dividerIndices.length - 1];
+  const promptLines = lines.slice(start, end);
+  if (promptLines.length === 0) return false;
+  const promptText = promptLines
+    .map((line, idx) => (idx === 0 ? line.replace(/^\s*[>›❯]\s*/, "") : line))
+    .join("\n")
+    .trim();
+  return promptText === wakePrompt;
+}
 
 function runHc(args, env, timeout) {
   return new Promise((resolve) => {
@@ -154,6 +194,29 @@ export async function triggerHerdrIdleWake(env = process.env, { trustRuntimeIdle
   }
 
   if (parsed && parsed.started === false && probe.app === "antigravity") {
+    // In Vim editor mode (when vimInsertFirst is off), `hc send`'s trailing Enter
+    // inserts a newline in INSERT mode instead of submitting. If the prompt box
+    // holds only the unsubmitted WAKE_PROMPT, submit it via Ctrl+S (which submits
+    // in every Vim mode).
+    if (isAgyVimModeEnabled(env)) {
+      const readBefore = await runHc(["read", probe.terminalId, "--lines", "12"], probe.hcEnv, 3_000);
+      if (readBefore.ok && hasUnsubmittedWakePrompt(readBefore.stdout)) {
+        const keyRes = await runHc(["keys", probe.terminalId, "ctrl+s"], probe.hcEnv, 5_000);
+        if (keyRes.ok) {
+          await new Promise((r) => setTimeout(r, 400));
+          const readAfter = await runHc(["read", probe.terminalId, "--lines", "12"], probe.hcEnv, 3_000);
+          if (readAfter.ok && !hasUnsubmittedWakePrompt(readAfter.stdout)) {
+            return {
+              triggered: true,
+              retryable: false,
+              terminalStatus: termStatus ?? "silent",
+              output: sendRes.stdout,
+              submittedVia: "ctrl+s",
+            };
+          }
+        }
+      }
+    }
     return {
       triggered: false,
       retryable: true,

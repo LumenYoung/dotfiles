@@ -1,0 +1,350 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { syncConversationTitle } from "../src/conversation-title.mjs";
+import { AgyIntercomRuntime } from "../src/broker-runtime.mjs";
+import { saveAlias } from "../src/state.mjs";
+import { formatStatusLine, resolveSessionLabel } from "../src/statusline.mjs";
+import { hasUnsubmittedWakePrompt, isAgyVimModeEnabled } from "../src/wake.mjs";
+import { buildAgyResumeCommand, getHerdrResumeDir, recordAgyHerdrResume } from "../src/herdr-resume.mjs";
+
+function makeTempIntercomEnv(extra = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-intercom-test-"));
+  return {
+    dir,
+    env: {
+      ...process.env,
+      PI_CODING_AGENT_DIR: dir,
+      XDG_STATE_HOME: dir,
+      HC_TERMINAL_ID: "",
+      AGY_INTERCOM_ALIAS: "",
+      ...extra,
+    },
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+function makeMockFetch(initialTitles = {}) {
+  const titles = new Map(Object.entries(initialTitles));
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const method = String(url).split("/").pop();
+    const body = init.body ? JSON.parse(init.body) : {};
+    calls.push({ method, body, headers: init.headers });
+    if (method === "GetConversation") {
+      if (!titles.has(body.conversationId)) {
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: body.conversationId,
+          annotations: { title: titles.get(body.conversationId) },
+        }),
+      };
+    }
+    if (method === "UpdateConversation") {
+      titles.set(body.conversationId, body.annotations?.title ?? "");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: body.conversationId,
+          annotations: { title: titles.get(body.conversationId) },
+        }),
+      };
+    }
+    return { ok: false, status: 400, json: async () => ({}) };
+  };
+  return { fetchImpl, titles, calls };
+}
+
+test("syncConversationTitle updates mismatched title and skips when already equal", async () => {
+  const { fetchImpl, titles, calls } = makeMockFetch({ "cid-1": "Pi Intercom Alias Jevision" });
+
+  const first = await syncConversationTitle({
+    conversationId: "cid-1",
+    title: "jevision-0-agy",
+    lsAddress: "localhost:9999",
+    csrfToken: "tok",
+    fetchImpl,
+  });
+  assert.equal(first.updated, true);
+  assert.equal(first.previous, "Pi Intercom Alias Jevision");
+  assert.equal(titles.get("cid-1"), "jevision-0-agy");
+  assert.deepEqual(calls.map((c) => c.method), ["GetConversation", "UpdateConversation"]);
+
+  const second = await syncConversationTitle({
+    conversationId: "cid-1",
+    title: "jevision-0-agy",
+    lsAddress: "localhost:9999",
+    csrfToken: "tok",
+    fetchImpl,
+  });
+  assert.equal(second.updated, false);
+  assert.equal(second.reason, "already_matches");
+  assert.deepEqual(calls.map((c) => c.method), ["GetConversation", "UpdateConversation", "GetConversation"]);
+});
+
+test("runtime switches alias cleanly across resumed conversations and syncs title only when aliased", async () => {
+  const { env, cleanup } = makeTempIntercomEnv();
+  try {
+    saveAlias("cid-a", "worker-a", env);
+    saveAlias("cid-b", "worker-b", env);
+    const { fetchImpl, titles } = makeMockFetch({
+      "cid-a": "Old Auto Title A",
+      "cid-b": "Old Auto Title B",
+      "cid-c": "Keep Normal Title C",
+    });
+
+    let activePresenceCid = null;
+    const runtime = new AgyIntercomRuntime(env, {
+      fetchImpl,
+      enablePresencePoll: false,
+      readMainCid: () => activePresenceCid,
+    });
+
+    await runtime.syncSessionMeta({
+      conversationId: "cid-a",
+      cwd: "/tmp/repo",
+      lsAddress: "localhost:9999",
+      csrfToken: "tok",
+    });
+    assert.equal(runtime.alias, "worker-a");
+    assert.equal(runtime.runtimeFallbackAlias, false);
+    const syncA = await runtime.syncTitleIfAliased();
+    assert.equal(syncA.updated, true);
+    assert.equal(titles.get("cid-a"), "worker-a");
+
+    // Switching to another aliased conversation via /resume (detected via presence lock) loads its saved alias instead of leaking worker-a.
+    activePresenceCid = "cid-b";
+    assert.equal(runtime.refreshConversationFromPresence(), true);
+    assert.equal(runtime.alias, "worker-b");
+    assert.equal(runtime.runtimeFallbackAlias, false);
+    await runtime.syncTitleIfAliased();
+    assert.equal(titles.get("cid-b"), "worker-b");
+
+    // Switching to an unaliased conversation resets to fallback and leaves its title untouched.
+    activePresenceCid = "cid-c";
+    await runtime.syncSessionMeta({ conversationId: "cid-c", cwd: "/tmp/repo" });
+    assert.equal(runtime.runtimeFallbackAlias, true);
+    assert.equal(runtime.alias, "agy-repo");
+    const syncC = await runtime.syncTitleIfAliased();
+    assert.equal(syncC.updated, false);
+    assert.equal(titles.get("cid-c"), "Keep Normal Title C");
+
+    // Explicitly setting an alias on cid-c persists it and updates its title.
+    runtime.setAlias("worker-c");
+    const syncC2 = await runtime.syncTitleIfAliased();
+    assert.equal(syncC2.updated, true);
+    assert.equal(titles.get("cid-c"), "worker-c");
+  } finally {
+    cleanup();
+  }
+});
+
+test("statusline resolves saved alias, env alias, conversation title, and fallback in order", () => {
+  const { env, cleanup } = makeTempIntercomEnv();
+  try {
+    saveAlias("cid-1", "jevision-2-agy", env);
+
+    assert.deepEqual(
+      resolveSessionLabel({ conversation_id: "cid-1", conversation_title: "Old Title", cwd: "/tmp/jevision" }, { ...env, AGY_INTERCOM_ALIAS: "stale-env" }),
+      { kind: "alias", label: "jevision-2-agy" },
+    );
+    assert.deepEqual(
+      resolveSessionLabel({ conversation_id: "cid-new", conversation_title: "Some Title", cwd: "/tmp/jevision" }, { ...env, AGY_INTERCOM_ALIAS: "launch-alias" }),
+      { kind: "alias", label: "launch-alias" },
+    );
+    assert.deepEqual(
+      resolveSessionLabel({ conversation_id: "cid-unaliased", conversation_title: "Normal Chat", cwd: "/tmp/jevision" }, env),
+      { kind: "title", label: "Normal Chat" },
+    );
+    assert.deepEqual(
+      resolveSessionLabel({ conversation_id: "", cwd: "/tmp/jevision" }, env),
+      { kind: "fallback", label: "agy-jevision" },
+    );
+
+    const rendered = formatStatusLine({ conversation_id: "cid-1", terminal_width: 40 }, env);
+    assert.match(rendered, /alias:/);
+    assert.match(rendered, /jevision-2-agy/);
+
+    const truncated = formatStatusLine(
+      { conversation_id: "cid-unaliased", conversation_title: "非常长的中文会话标题用来测试宽度截断效果", terminal_width: 24 },
+      env,
+    );
+    assert.match(truncated, /…/);
+
+    // Narrow terminal (<=16 cols) in fallback mode still truncates cleanly instead of overflowing.
+    const narrow = formatStatusLine(
+      { conversation_id: "", cwd: "/home/yang/very-long-workspace-directory-name", terminal_width: 14 },
+      env,
+      { sessionMeta: null },
+    );
+    const plainNarrow = narrow.replace(/\x1b\[[0-9;]*m/g, "");
+    assert.ok(plainNarrow.length <= 12, `expected <= 12 cols, got ${plainNarrow.length}: ${plainNarrow}`);
+    assert.match(plainNarrow, /…$/);
+
+    // Control characters are flattened so statusline stays single-line.
+    const sanitized = formatStatusLine(
+      { conversation_id: "cid-unaliased", conversation_title: "Line1\nLine2\r\tTab", terminal_width: 80 },
+      env,
+      { sessionMeta: null },
+    );
+    assert.doesNotMatch(sanitized, /[\r\n\t]/);
+
+    // Stale AGY_INTERCOM_ALIAS does not leak onto an unaliased /new or /resume conversation.
+    assert.deepEqual(
+      resolveSessionLabel(
+        { conversation_id: "cid-other", conversation_title: "Unaliased Chat", cwd: "/tmp/jevision" },
+        { ...env, AGY_INTERCOM_ALIAS: "launch-alias" },
+        { sessionMeta: { conversationId: "cid-initial", alias: "launch-alias", runtimeFallbackAlias: false } },
+      ),
+      { kind: "title", label: "Unaliased Chat" },
+    );
+    assert.deepEqual(
+      resolveSessionLabel(
+        { conversation_id: "cid-unaliased", conversation_title: "Unaliased Chat", cwd: "/tmp/jevision" },
+        { ...env, AGY_INTERCOM_ALIAS: "launch-alias" },
+        { sessionMeta: { conversationId: "cid-unaliased", alias: "agy-jevision", runtimeFallbackAlias: true } },
+      ),
+      { kind: "title", label: "Unaliased Chat" },
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("setAlias right after presence switch does not fire stale UpdateConversation for old alias", async () => {
+  const { env, cleanup } = makeTempIntercomEnv();
+  try {
+    saveAlias("cid-b", "old-b", env);
+    const { fetchImpl, titles, calls } = makeMockFetch({
+      "cid-a": "worker-a",
+      "cid-b": "Old Auto Title B",
+    });
+
+    let activePresenceCid = "cid-a";
+    const runtime = new AgyIntercomRuntime(env, {
+      fetchImpl,
+      enablePresencePoll: false,
+      readMainCid: () => activePresenceCid,
+    });
+    await runtime.syncSessionMeta({
+      conversationId: "cid-a",
+      cwd: "/tmp/repo",
+      lsAddress: "localhost:9999",
+      csrfToken: "tok",
+    });
+    calls.length = 0;
+
+    // User switches to cid-b via /resume, then immediately runs setAlias before poll ticks.
+    activePresenceCid = "cid-b";
+    runtime.setAlias("new-b");
+    await runtime.syncTitleIfAliased();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const updates = calls.filter((c) => c.method === "UpdateConversation").map((c) => c.body.annotations.title);
+    assert.deepEqual(updates, ["new-b"]);
+    assert.equal(titles.get("cid-b"), "new-b");
+  } finally {
+    cleanup();
+  }
+});
+
+test("wake helpers detect unsubmitted wake prompt in Vim mode without matching drafts or history", () => {
+  const divider = "─".repeat(40);
+  const unsubmitted = [
+    "Some earlier output",
+    divider,
+    "> Check intercom inbox",
+    "",
+    divider,
+    "-- INSERT --",
+  ].join("\n");
+  assert.equal(hasUnsubmittedWakePrompt(unsubmitted), true);
+
+  const userDraft = [
+    divider,
+    "> my unfinished draft Check intercom inbox",
+    divider,
+    "-- INSERT --",
+  ].join("\n");
+  assert.equal(hasUnsubmittedWakePrompt(userDraft), false);
+
+  const onlyInHistory = [
+    "Check intercom inbox",
+    divider,
+    "> ",
+    divider,
+    "-- INSERT --",
+  ].join("\n");
+  assert.equal(hasUnsubmittedWakePrompt(onlyInHistory), false);
+
+  const withModal = [
+    divider,
+    "> Check intercom inbox",
+    divider,
+    "esc Cancel · ↑/↓ Navigate",
+  ].join("\n");
+  assert.equal(hasUnsubmittedWakePrompt(withModal), false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-vim-settings-"));
+  try {
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ editorMode: "vim" }));
+    assert.equal(isAgyVimModeEnabled({ ANTIGRAVITY_APP_DATA_DIR: dir }), true);
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ editorMode: "default" }));
+    assert.equal(isAgyVimModeEnabled({ ANTIGRAVITY_APP_DATA_DIR: dir }), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildAgyResumeCommand preserves --agent supervisor and strips one-shot/old resume flags", () => {
+  assert.equal(
+    buildAgyResumeCommand(["agy"], "cid-1"),
+    "agy --resume cid-1",
+  );
+  assert.equal(
+    buildAgyResumeCommand(["agy", "--agent", "supervisor"], "cid-1"),
+    "agy --agent supervisor --resume cid-1",
+  );
+  assert.equal(
+    buildAgyResumeCommand(
+      ["/home/yang/.local/bin/agy", "--agent=supervisor", "--resume", "old-cid", "--model", "Gemini 4 Neon (High)", "-c"],
+      "cid-2",
+    ),
+    "agy --agent=supervisor --model 'Gemini 4 Neon (High)' --resume cid-2",
+  );
+  // Headless print runs and CLI subcommands must never be recorded as interactive pane resumes.
+  assert.equal(buildAgyResumeCommand(["agy", "-p", "hello"], "cid-3"), null);
+  assert.equal(buildAgyResumeCommand(["agy", "--print", "hello"], "cid-3"), null);
+  assert.equal(buildAgyResumeCommand(["agy", "acp"], "cid-3"), null);
+});
+
+test("recordAgyHerdrResume writes per-terminal JSON state with bootId and supervisor command", () => {
+  const { dir, env, cleanup } = makeTempIntercomEnv({ HC_TERMINAL_ID: "t84" });
+  try {
+    const ok = recordAgyHerdrResume({
+      conversationId: "cid-sup",
+      alias: "jevision-0-agy",
+      cwd: "/home/yang/git/jevision",
+      agyPid: process.pid,
+      argv: ["agy", "--agent", "supervisor"],
+      env,
+    });
+    assert.equal(ok, true);
+    const saved = JSON.parse(fs.readFileSync(path.join(getHerdrResumeDir(env), "t84.json"), "utf-8"));
+    assert.equal(saved.terminalId, "t84");
+    assert.equal(saved.agent, "agy");
+    assert.equal(saved.alias, "jevision-0-agy");
+    assert.equal(saved.command, "agy --agent supervisor --resume cid-sup");
+    assert.equal(saved.pid, process.pid);
+    assert.ok(typeof saved.bootId === "string" && saved.bootId.length > 0);
+  } finally {
+    cleanup();
+  }
+});

@@ -48,6 +48,7 @@ export async function executeIntercomAction(runtime, args = {}, { onProgress } =
     }
     await runtime.ensureConnected();
     const res = runtime.setAlias(args.name);
+    await runtime.syncTitleIfAliased().catch(() => {});
     return `Alias updated: ${res.previous} -> ${res.alias} (${shortSessionId(res.sessionId)})${res.persisted ? " [persisted for this conversation]" : ""}`;
   }
 

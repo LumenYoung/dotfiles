@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import { sendIpcRequest, sendIpcWithRetry } from "./ipc.mjs";
+import { getLsConfig, syncConversationTitle } from "./conversation-title.mjs";
+import { recordAgyHerdrResume } from "./herdr-resume.mjs";
 import {
   WAKE_PROMPT,
   findAgyRootPid,
   formatInboundMessages,
   getIpcSocketPath,
+  getSavedAlias,
   readMainConversationId,
+  readSessionMeta,
   shortSessionId,
   writeSessionMeta,
 } from "./state.mjs";
@@ -31,6 +35,42 @@ function parseAliasCommand(input) {
   return { name: (match[1] || "").trim() };
 }
 
+function resolveExplicitAliasForTitle(snapshot, conversationId, env = process.env, { allowEnvAlias = false, agyPid = null } = {}) {
+  if (snapshot && typeof snapshot === "object") {
+    if (!snapshot.runtimeFallbackAlias && typeof snapshot.alias === "string" && snapshot.alias.trim()) {
+      return snapshot.alias.trim();
+    }
+    return null;
+  }
+  const saved = getSavedAlias(conversationId, env);
+  if (saved) return saved;
+  if (allowEnvAlias) {
+    const existingMeta = agyPid ? readSessionMeta(agyPid, env) : null;
+    if (existingMeta?.conversationId && existingMeta.conversationId !== conversationId) {
+      return null;
+    }
+    if (existingMeta?.conversationId === conversationId && existingMeta.runtimeFallbackAlias) {
+      return null;
+    }
+    return env.AGY_INTERCOM_ALIAS?.trim() || null;
+  }
+  return null;
+}
+
+async function syncAliasTitleIfNeeded(snapshot, conversationId, env = process.env, opts = {}) {
+  const lsConfig = getLsConfig(env);
+  if (!lsConfig || !conversationId) return;
+  const alias = resolveExplicitAliasForTitle(snapshot, conversationId, env, opts);
+  if (!alias) return;
+  await syncConversationTitle({
+    conversationId,
+    title: alias,
+    lsAddress: lsConfig.lsAddress,
+    csrfToken: lsConfig.csrfToken,
+    timeoutMs: opts.timeoutMs ?? 800,
+  }).catch(() => {});
+}
+
 async function main() {
   const payload = readHookInput();
   const event = payload.hookEventName;
@@ -45,22 +85,37 @@ async function main() {
   }
 
   const socketPath = getIpcSocketPath(agyPid, process.env);
+  const lsConfig = getLsConfig(process.env);
   const meta = {
     conversationId: payload.conversationId || undefined,
     artifactDirectoryPath: payload.artifactDirectoryPath || undefined,
     cwd: payload.cwd || process.cwd(),
     modelName: payload.modelName || undefined,
   };
+  const ipcMeta = lsConfig ? { ...meta, lsAddress: lsConfig.lsAddress, csrfToken: lsConfig.csrfToken } : meta;
 
   if (event === "SessionStart") {
     try {
-      const syncRes = await sendIpcWithRetry(socketPath, { op: "sync_meta", ...meta }, { retries: 10, delayMs: 80 });
+      const syncRes = await sendIpcWithRetry(socketPath, { op: "sync_meta", ...ipcMeta }, { retries: 10, delayMs: 80 });
       if (!syncRes?.ignored) {
-        writeSessionMeta(meta, agyPid, process.env);
+        writeSessionMeta(
+          { ...meta, alias: syncRes.alias, runtimeFallbackAlias: syncRes.runtimeFallbackAlias },
+          agyPid,
+          process.env,
+        );
       }
     } catch {
-      // MCP server not up yet; persist meta so it loads on startup.
+      // MCP server not up yet; persist meta so it loads on startup and sync title directly if aliased.
+      await syncAliasTitleIfNeeded(null, payload.conversationId, process.env, { allowEnvAlias: true, agyPid });
       writeSessionMeta(meta, agyPid, process.env);
+      const fallbackAlias = resolveExplicitAliasForTitle(null, payload.conversationId, process.env, { allowEnvAlias: true, agyPid });
+      recordAgyHerdrResume({
+        conversationId: payload.conversationId,
+        alias: fallbackAlias,
+        cwd: meta.cwd,
+        agyPid,
+        env: process.env,
+      });
     }
     writeHookOutput({});
     return;
@@ -70,7 +125,7 @@ async function main() {
     const injectSteps = [];
 
     try {
-      const syncRes = await sendIpcRequest(socketPath, { op: "sync_meta", ...meta });
+      const syncRes = await sendIpcRequest(socketPath, { op: "sync_meta", ...ipcMeta });
       if (syncRes?.ignored) {
         writeHookOutput({});
         return;
@@ -148,8 +203,27 @@ async function main() {
           return;
         }
       }
-      await sendIpcRequest(socketPath, { op: "set_status", status: "idle", ...meta });
-    } catch {}
+      const snap = await sendIpcRequest(socketPath, { op: "set_status", status: "idle", ...meta });
+      // Await title sync on Stop so headless `agy -p` exits with the synced title
+      // and any async turn-1 auto-title overwrite is restored.
+      await syncAliasTitleIfNeeded(snap, payload.conversationId, process.env);
+      recordAgyHerdrResume({
+        conversationId: payload.conversationId,
+        alias: resolveExplicitAliasForTitle(snap, payload.conversationId, process.env),
+        cwd: meta.cwd,
+        agyPid,
+        env: process.env,
+      });
+    } catch {
+      await syncAliasTitleIfNeeded(null, payload.conversationId, process.env);
+      recordAgyHerdrResume({
+        conversationId: payload.conversationId,
+        alias: resolveExplicitAliasForTitle(null, payload.conversationId, process.env),
+        cwd: meta.cwd,
+        agyPid,
+        env: process.env,
+      });
+    }
     writeHookOutput({});
     return;
   }
