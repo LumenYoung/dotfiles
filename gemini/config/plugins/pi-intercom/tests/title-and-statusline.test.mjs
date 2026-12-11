@@ -9,6 +9,7 @@ import { saveAlias } from "../src/state.mjs";
 import { formatStatusLine, resolveSessionLabel } from "../src/statusline.mjs";
 import { hasUnsubmittedWakePrompt, isAgyVimModeEnabled } from "../src/wake.mjs";
 import { buildAgyResumeCommand, getHerdrResumeDir, recordAgyHerdrResume } from "../src/herdr-resume.mjs";
+import { evaluateScreenSafety, parseCliArgs, resolveAgyRestartCommand } from "../src/drain-restart.mjs";
 
 function makeTempIntercomEnv(extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-intercom-test-"));
@@ -344,6 +345,64 @@ test("recordAgyHerdrResume writes per-terminal JSON state with bootId and superv
     assert.equal(saved.command, "agy --agent supervisor --resume cid-sup");
     assert.equal(saved.pid, process.pid);
     assert.ok(typeof saved.bootId === "string" && saved.bootId.length > 0);
+  } finally {
+    cleanup();
+  }
+});
+
+test("drain-restart screen safety and command resolution handle drafts, modals, and supervisor flags", () => {
+  const divider = "─".repeat(40);
+  const idleEmpty = ["Previous reply", divider, "> ", divider, "auto · Gemini 4 Neon"].join("\n");
+  assert.deepEqual(evaluateScreenSafety(idleEmpty), { safe: true, reason: "idle_empty_prompt" });
+
+  const idlePlaceholder = [
+    divider,
+    "> Auto mode: edits & safe commands auto-approved (shift...",
+    divider,
+    "-- INSERT -- ? for shortcuts",
+  ].join("\n");
+  assert.deepEqual(evaluateScreenSafety(idlePlaceholder), { safe: true, reason: "idle_empty_prompt" });
+
+  const withDraft = [divider, "> typing something...", divider, "-- INSERT --"].join("\n");
+  assert.deepEqual(evaluateScreenSafety(withDraft), { safe: false, reason: "user_draft_present" });
+
+  const withModal = [divider, "> ", divider, "esc Cancel · ↑/↓ Navigate"].join("\n");
+  assert.deepEqual(evaluateScreenSafety(withModal), { safe: false, reason: "tui_modal_open" });
+
+  const noPrompt = "Scrolled up into old history without prompt box";
+  assert.deepEqual(evaluateScreenSafety(noPrompt), { safe: false, reason: "prompt_not_visible" });
+
+  const { env, cleanup } = makeTempIntercomEnv();
+  try {
+    saveAlias("cid-live", "jevision-0-agy", env);
+    const live = resolveAgyRestartCommand({
+      terminalId: "t66",
+      fgPid: 12345,
+      env,
+      readMainCid: () => "cid-live",
+      readCmdline: () => ["agy", "--agent", "supervisor"],
+    });
+    assert.equal(live.command, "agy --agent supervisor --resume cid-live");
+    assert.equal(live.alias, "jevision-0-agy");
+    assert.equal(live.source, "live_proc");
+
+    const bare = resolveAgyRestartCommand({
+      terminalId: "t67",
+      fgPid: 12346,
+      env,
+      readMainCid: () => null,
+      readCmdline: () => ["agy", "--agent", "supervisor"],
+    });
+    assert.equal(bare.command, "agy --agent supervisor");
+    assert.equal(bare.source, "live_argv_no_cid");
+
+    const parsed = parseCliArgs(["--switch", "backup", "--only=t5r,t66", "--exclude", "t84", "--settle", "5", "--dry-run"]);
+    assert.equal(parsed.switchQuery, "backup");
+    assert.equal(parsed.dryRun, true);
+    assert.equal(parsed.settleSec, 5);
+    assert.equal(parsed.timeoutMin, 0);
+    assert.deepEqual([...parsed.only], ["t5r", "t66"]);
+    assert.deepEqual([...parsed.exclude], ["t84"]);
   } finally {
     cleanup();
   }

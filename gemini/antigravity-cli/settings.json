@@ -1,5 +1,6 @@
 {
   "colorScheme": "tokyo night",
+  "editorMode": "vim",
   "permissions": {
     "allow": [
       "mcp(pi-intercom_pi-intercom/intercom)",
@@ -7,8 +8,15 @@
     ]
   },
   "queuedMessages": "send-immediately",
+  "statusLine": {
+    "type": "command",
+    "command": "~/.gemini/config/plugins/pi-intercom/src/statusline.mjs",
+    "enabled": true,
+    "stack_with_default": true
+  },
   "toolPermission": "always-proceed",
   "trustedWorkspaces": [
     "/home/yang/dotfiles"
-  ]
+  ],
+  "vimInsertFirst": true
 }
