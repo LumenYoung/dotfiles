@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import enduringContext, {
+  buildReloadInstruction,
   createAcpTracker,
   evaluateAcpDelta,
+  findProjectConfig,
   resetAcpBaseline,
 } from "../extensions/enduring-context.ts";
 
@@ -145,5 +147,47 @@ test("extension hooks handle session_start, mid-turn compress tool_result, overf
     assert.equal(workerEvent.systemPromptOptions.sections.enduring_context_reload, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildReloadInstruction includes Item 3 Frozen Project Contract when present and preserves behavior when absent", () => {
+  const dirAbsent = makeWorkspace();
+  const dirDefault = makeWorkspace();
+  const dirCustom = makeWorkspace({ contract_file: "specs/CONTRACT.yaml" });
+  const dirDisabled = makeWorkspace({ contract_file: null });
+  try {
+    // 1. Absent CONTRACT.yaml -> unchanged 2-track reload
+    const cfgAbsent = findProjectConfig(dirAbsent)!;
+    const msgAbsent = buildReloadInstruction(cfgAbsent, "session_start");
+    assert.ok(!msgAbsent.includes("Frozen Project Contract"));
+    assert.ok(msgAbsent.includes("3. Writeback & Delegation Guardrails:"));
+
+    // 2. Default CONTRACT.yaml present -> includes Item 3
+    const defaultContract = join(dirDefault, "CONTRACT.yaml");
+    writeFileSync(defaultContract, "version: 1\n");
+    const cfgDefault = findProjectConfig(dirDefault)!;
+    const msgDefault = buildReloadInstruction(cfgDefault, "session_start");
+    assert.ok(msgDefault.includes(`3. Frozen Project Contract: read ${defaultContract}`));
+    assert.ok(msgDefault.includes("4. Writeback & Delegation Guardrails:"));
+
+    // 3. Custom contract_file present
+    mkdirSync(join(dirCustom, "specs"), { recursive: true });
+    const customContract = join(dirCustom, "specs", "CONTRACT.yaml");
+    writeFileSync(customContract, "version: 1\n");
+    const cfgCustom = findProjectConfig(dirCustom)!;
+    const msgCustom = buildReloadInstruction(cfgCustom, "session_compact");
+    assert.ok(msgCustom.includes(`3. Frozen Project Contract: read ${customContract}`));
+
+    // 4. Explicitly disabled contract_file: null
+    writeFileSync(join(dirDisabled, "CONTRACT.yaml"), "version: 1\n");
+    const cfgDisabled = findProjectConfig(dirDisabled)!;
+    const msgDisabled = buildReloadInstruction(cfgDisabled, "session_start");
+    assert.ok(!msgDisabled.includes("Frozen Project Contract"));
+    assert.ok(msgDisabled.includes("3. Writeback & Delegation Guardrails:"));
+  } finally {
+    rmSync(dirAbsent, { recursive: true, force: true });
+    rmSync(dirDefault, { recursive: true, force: true });
+    rmSync(dirCustom, { recursive: true, force: true });
+    rmSync(dirDisabled, { recursive: true, force: true });
   }
 });

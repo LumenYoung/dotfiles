@@ -9,6 +9,7 @@ export interface EnduringContextConfig {
   iwe_root: string;
   anchor_tag: string;
   todo_tree: string;
+  contract_file: string | null;
   reload_scope: string;
   supervisor_aliases: string[];
   acp_reload_token_threshold: number;
@@ -52,6 +53,12 @@ export function findProjectConfig(startDir: string | undefined): EnduringContext
               typeof raw.todo_tree === "string" && raw.todo_tree.trim()
                 ? raw.todo_tree.trim()
                 : "TODO_TREE.md",
+            contract_file:
+              raw.contract_file === null || raw.contract_file === false
+                ? null
+                : typeof raw.contract_file === "string" && raw.contract_file.trim()
+                  ? raw.contract_file.trim()
+                  : "CONTRACT.yaml",
             reload_scope:
               typeof raw.reload_scope === "string" && raw.reload_scope.trim()
                 ? raw.reload_scope.trim()
@@ -224,10 +231,15 @@ export function buildReloadInstruction(config: EnduringContextConfig, reason: st
   const todoPath = join(config.repoRoot, config.todo_tree);
   const root = config.iwe_root;
   const tag = config.anchor_tag;
-  return [
+  const contractFile = config.contract_file === undefined ? "CONTRACT.yaml" : config.contract_file;
+  const contractPath = contractFile ? join(config.repoRoot, contractFile) : null;
+  const hasContract = Boolean(contractPath && existsSync(contractPath));
+  const lines = [
     `<enduring_context_reload trigger="${reason}">`,
     `ENDURING CONTEXT RELOAD REQUIRED (${reason}) — per Work/EnduringContextPreserving:`,
-    `Before making architectural/dispatch decisions or closing tasks in this turn, reload BOTH memory tracks:`,
+    hasContract
+      ? `Before making architectural/dispatch decisions or closing tasks in this turn, reload BOTH memory tracks and the frozen contract:`
+      : `Before making architectural/dispatch decisions or closing tasks in this turn, reload BOTH memory tracks:`,
     `1. Working Memory (active branches): read ${todoPath}`,
     `2. Semantic Memory (durable architecture & scoped decisions): query IWE for all "${tag}" pages under "${root}" and retrieve them:`,
     `   iwe_query(operation="find", document="""`,
@@ -243,9 +255,18 @@ export function buildReloadInstruction(config: EnduringContextConfig, reason: st
     `   limit: 50`,
     `   """)`,
     `   Then call iwe_retrieve on the returned keys in full — DO NOT set max_document_tokens or max_tokens (no token caps on anchor reloads; batch keys across multiple calls if needed rather than truncating).`,
-    `3. Writeback & Delegation Guardrails: route raw SHAs/pod receipts/long logs to "detail-log" pages (keep "${tag}" pages as coherent narrative anchors), record 4-element decisions (Decision/Scope/Context/Revisit) in matching "${tag}" pages, and pass 1-2 relevant "${tag}" page keys when briefing workers/subagents — instructing them to retrieve those pages in full without max_document_tokens or max_tokens caps.`,
+  ];
+  if (hasContract) {
+    lines.push(
+      `3. Frozen Project Contract: read ${contractPath} (frozen project invariants; read-only SSoT unless explicitly authorized by the user).`,
+    );
+  }
+  const guardNum = hasContract ? 4 : 3;
+  lines.push(
+    `${guardNum}. Writeback & Delegation Guardrails: route raw SHAs/pod receipts/long logs to "detail-log" pages (keep "${tag}" pages as coherent narrative anchors), record 4-element decisions (Decision/Scope/Context/Revisit) in matching "${tag}" pages, and pass 1-2 relevant "${tag}" page keys when briefing workers/subagents — instructing them to retrieve those pages in full without max_document_tokens or max_tokens caps.`,
     `</enduring_context_reload>`,
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 function getSessionFile(ctx: unknown): string | undefined {

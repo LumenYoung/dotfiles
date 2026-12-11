@@ -98,3 +98,61 @@ test("triggers for agy --agent supervisor even before an intercom alias is set",
   assert.equal(shouldTriggerForSession(cfg, "proj-2", {}, true), true);
   assert.equal(shouldTriggerForSession(cfg, null, { ENDURING_CONTEXT_DISABLED: "1" }, true), false);
 });
+
+test("includes Item 3 Frozen Project Contract when contract_file exists, and omits it when absent", () => {
+  const baseCfg = {
+    iwe_root: "ProjRoot",
+    anchor_tag: "anchor",
+    todo_tree: "TODO_TREE.md",
+    reload_scope: "supervisor_only",
+    supervisor_aliases: ["proj-0-agy"],
+  };
+  const env = { AGY_INTERCOM_ALIAS: "proj-0-agy" };
+
+  // 1. Absent CONTRACT.yaml preserves original 2-track + item-3 guardrails layout
+  const dirAbsent = makeTempProject(baseCfg);
+  const msgAbsent = evaluateHookEvent(
+    "SessionStart",
+    { workspacePaths: [dirAbsent], artifactDirectoryPath: dirAbsent },
+    env,
+  );
+  assert.ok(msgAbsent);
+  assert.ok(!msgAbsent.includes("Frozen Project Contract"));
+  assert.ok(msgAbsent.includes("3. Writeback & Delegation Guardrails:"));
+
+  // 2. Default CONTRACT.yaml present in repo root appends Item 3 and shifts guardrails to Item 4
+  const dirDefault = makeTempProject(baseCfg);
+  const defaultContract = path.join(dirDefault, "CONTRACT.yaml");
+  fs.writeFileSync(defaultContract, "version: 1\n", "utf8");
+  const msgDefault = evaluateHookEvent(
+    "SessionStart",
+    { workspacePaths: [dirDefault], artifactDirectoryPath: dirDefault },
+    env,
+  );
+  assert.ok(msgDefault);
+  assert.ok(msgDefault.includes(`3. Frozen Project Contract: read ${defaultContract}`));
+  assert.ok(msgDefault.includes("4. Writeback & Delegation Guardrails:"));
+
+  // 3. Custom contract_file present vs disabled (null)
+  const dirCustom = makeTempProject({ ...baseCfg, contract_file: "specs/CUSTOM_CONTRACT.yaml" });
+  fs.mkdirSync(path.join(dirCustom, "specs"), { recursive: true });
+  const customContract = path.join(dirCustom, "specs/CUSTOM_CONTRACT.yaml");
+  fs.writeFileSync(customContract, "version: 1\n", "utf8");
+  const msgCustom = evaluateHookEvent(
+    "SessionStart",
+    { workspacePaths: [dirCustom], artifactDirectoryPath: dirCustom },
+    env,
+  );
+  assert.ok(msgCustom);
+  assert.ok(msgCustom.includes(`3. Frozen Project Contract: read ${customContract}`));
+
+  const dirDisabled = makeTempProject({ ...baseCfg, contract_file: null });
+  fs.writeFileSync(path.join(dirDisabled, "CONTRACT.yaml"), "version: 1\n", "utf8");
+  const msgDisabled = evaluateHookEvent(
+    "SessionStart",
+    { workspacePaths: [dirDisabled], artifactDirectoryPath: dirDisabled },
+    env,
+  );
+  assert.ok(msgDisabled);
+  assert.ok(!msgDisabled.includes("Frozen Project Contract"));
+});

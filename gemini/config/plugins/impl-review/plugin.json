@@ -1,0 +1,6 @@
+{
+  "name": "impl-review",
+  "displayName": "Implementation Review Subagents",
+  "version": "1.0.0",
+  "description": "Read-only implementation verification (impl-reality-checker) and simplicity/quality review (impl-quality-reviewer) subagents with parent delegation rules."
+}
