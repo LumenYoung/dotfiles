@@ -57,6 +57,15 @@ linux-arm64 = { asset_pattern = "herdr-linux-aarch64", bin = "herdr" }
 macos-x64 = { asset_pattern = "herdr-macos-x86_64", bin = "herdr" }
 macos-arm64 = { asset_pattern = "herdr-macos-aarch64", bin = "herdr" }
 
+[tools."github:fikrilal/agy-auth"]
+version = "latest"
+
+[tools."github:fikrilal/agy-auth".platforms]
+linux-x64 = { asset_pattern = "agy-auth-linux-x64", bin = "agy-auth" }
+linux-arm64 = { asset_pattern = "agy-auth-linux-arm64", bin = "agy-auth" }
+macos-x64 = { asset_pattern = "agy-auth-darwin-x64", bin = "agy-auth" }
+macos-arm64 = { asset_pattern = "agy-auth-darwin-arm64", bin = "agy-auth" }
+
 [tasks.sync-global-mise-tools]
 description = "Copy this repo's mise tool manifest to ~/.config/mise/config.toml"
 run = '''
