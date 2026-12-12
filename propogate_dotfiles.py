@@ -35,6 +35,8 @@ core_configs = [
     "nvim",
     "zellij",
     "herdr/config.toml",
+    "herdr-app/keys.json",
+    "herdr-app/settings.json",
     "herdr-workspace-cycle",
     "fish",
     "btop",
