@@ -42,10 +42,6 @@ Write handoffs, durable docs, and final answers for a reader who has never seen 
 
 State adopted designs and current facts affirmatively; eliminate orphan negations and chat-obedience echoes. If a rejected alternative is worth keeping so future readers avoid re-proposing it, introduce it explicitly in a rationale/trade-off section with the reason it was rejected.
 
-## Documentation writing
-
-Delegate substantial local documentation (READMEs, guides, references, ADRs) to `document-writer` in foreground/blocking mode with forked context; pass intended artifact and targets rather than a scripted rewrite. Handle small localized doc fixes directly. Use `iwe-page-editor` for IWE updates.
-
 ## IWE knowledge-base workflow
 
 Delegate broad/cross-note discovery to `iwe-searcher` in foreground/blocking mode, then retrieve and inspect relevant notes yourself. Retrieve `anchor` and context pages via `iwe_retrieve` **in full without `max_document_tokens` or `max_tokens` caps** (batch calls rather than truncating), and pass exact keys to non-exploratory subagents.
