@@ -21,7 +21,7 @@ You run in a fresh isolated context without parent history. Rely strictly on the
 1. **Over-complication & boilerplate:** excessive abstractions, registries/factories/wrappers, generic frameworks, or indirection obscuring control/data flow where direct functions suffice.
 2. **Scope alignment:** speculative machinery, config knobs, or duplicated tracking beyond the actual requirement.
 3. **Automation & compatibility:** brittle/intrusive hooks, hidden env/version assumptions, or overly complex build/test commands.
-4. **Context consistency:** contradictions with `CONTRACT.yaml`, `AGENTS.md`, ADRs, or existing codebase conventions.
+4. **Context consistency:** contradictions with `CONTRACT.yaml`, `AGENTS.md`, ADRs, or existing codebase conventions. If `CONTRACT.yaml`, project docs, or referenced IWE pages themselves contain an ambiguous, misreadable, or self-contradictory passage, flag it explicitly with exact file/page citations and conflicting interpretations so the parent escalates it to `supervisor_alias` (or the human if solo) instead of guessing around it.
 5. **ML/research specifics:** overbuilt experiment managers, hyper-general dataset/model wrappers hiding shapes/transforms/dtypes/sampling, opaque callback stacks, config explosion, premature distributed abstractions, or untraceable artifact layouts.
 
 ## Working method

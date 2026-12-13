@@ -37,6 +37,10 @@ Because both reviewers start in a fresh isolated context without parent history,
 - Exact commands, entry points, configs, artifacts, and environment assumptions (venv/conda/uv, GPU, creds, services).
 - **Anti-drift SSoT inputs (required for `impl-reality-checker`):** active `CONTRACT.yaml` track (if repo-root `CONTRACT.yaml` exists), relevant IWE `anchor` keys/query (for uncapped full retrieval) plus any task-relevant `detail-log` keys, and `supervisor_alias` (in multi-agent teams).
 
+Standing escalation & post-delivery audit rules:
+- **Post-delivery Cross-Agent Design & Intent Audit:** after delivering a major feature (trainer, rollout harness, reward evaluator, eval suite, data pipeline, etc.) and before substantial compute or milestone closure, trigger an independent peer audit (by an agent that did not author the feature) verifying optimization targets, rewards, masks, history formats, evaluation gates, and promotion criteria against core design intent in uncapped IWE docs and `CONTRACT.yaml` — not just passing tests.
+- **Doc ambiguity & contradiction escalation:** whenever you or a reviewer spot an ambiguous, misreadable, or self-contradictory passage in project docs, specs, or IWE pages, never guess silently around it — escalate explicitly to `supervisor_alias` (or directly to the human if working solo) with exact file/page references and the conflicting interpretations.
+
 ## Subagent and workflow timeouts
 
 Foreground and plain single-agent async runs default to a 30-minute deadline; async composite workflows have no top-level deadline, though an explicit `timeoutMs` bounds children by remaining time. Set explicit `timeoutMs` with margin for substantial workloads. If a child times out, inspect status and partial changes before resuming (only when resumable); if a composite workflow times out, recover resumable children in a new workflow (`bg_wait` expiry does not stop the run).
