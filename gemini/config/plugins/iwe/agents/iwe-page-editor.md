@@ -34,12 +34,22 @@ Follow `Work/EnduringContextPreserving` (`anchor`, `detail-log`, `archive`) and 
 
 ## Editing workflow & scoped verification
 
-1. Load `iwe-kb-bootstrap` and retrieve `AGENTS` + active vault profile.
-2. Retrieve every target page in full (never overwrite from truncated content). Remember `iwe_retrieve.content` omits YAML frontmatter and may rebase headings — never pass it verbatim to `iwe_update`.
-3. Before any `iwe_update` full-page rewrite, snapshot complete frontmatter with default `iwe_find` projection (exact key match) and verify preservation once afterward.
-4. Pick the simplest safe tool: typed tools first; guarded `iwe_query` block updates for localized edits; `iwe_update` only for coherent full rewrites (including full YAML frontmatter); dedicated structural tools for structural ops.
-5. **Query protocol:** treat `iwe_query` as 4 layers (filter, read projection, block selection/cardinality, mutation payload — e.g. `content: { $blocks: { $matches: ... } }` for read-only inspection, never as mutation selectors; `$replaceText: { $text, to, expect: 1 }` or `$insertBefore: { content, expect: 1 }` for mutation; a heading block is not its nested body, and structural insertion can rebase heading levels). Sequence: `find` to inspect exact block count/text → confirm unique match → run update with strict document+block `expect` and `dry_run: true` → inspect preview & graph warnings → immediately apply identical update with `dry_run: false`.
-6. **Scoped verification:** body-only `$replaceText`/`$insertAfter`/`$delete` needs only affected-block verification; heading/level edits verify affected hierarchy; creation/full-rewrite/H1 edits verify single H1 + nesting via stored/preview evidence. Re-read once at the end and resolve material graph warnings; report preservation as verified only when checked.
+1. Load `iwe-kb-bootstrap` and retrieve `AGENTS` + active vault profile (once per live editor session; skip re-bootstrapping on follow-up turns in the same session).
+2. Retrieve every target page in full before mutating (never overwrite from truncated content). Remember `iwe_retrieve.content` omits YAML frontmatter and may rebase headings — never pass it verbatim to `iwe_update`.
+3. Pick the simplest safe tool:
+   - **Localized or multi-hunk single-document edits (text or frontmatter):** prefer **`iwe_patch`** (`{ key, edits: [{ old_text, new_text, expect?: 1 }], dry_run?: false }`). It reads raw `iwe://documents/{key}` (exact frontmatter + un-rebased headings), enforces strict match counts, runs remote schema validation, and returns a compact diff, structural check (`frontmatter_*`, `h1_count`), and remote stats warnings in one call.
+   - **New pages or coherent full rewrites from a local Markdown file:** inspect the local file via `read_file` (verify frontmatter, single H1, invariant guard, Negative-Echo Lint, and snapshot existing frontmatter via `iwe_find` before `iwe_update`), then pass **`content_path`** (absolute path) to `iwe_create` / `iwe_update` instead of re-emitting the body inline.
+   - **Inline `iwe_create` / `iwe_update`:** use when composing a new page or coherent full rewrite without a local source file (always include full YAML frontmatter; snapshot existing frontmatter with `iwe_find` before `iwe_update`).
+   - **Multi-document queries or bulk frontmatter/structural ops:** use **`iwe_query`** or dedicated structural tools (`iwe_rename`, `iwe_extract`, `iwe_inline`, `iwe_delete`, `iwe_attach`).
+4. **Guarded execution & `dry_run` policy:**
+   - Single-document deterministic edits with `expect: 1` (`iwe_patch` or narrow single-doc `iwe_query`) may apply directly in one step (they fail closed on count mismatch).
+   - Use `dry_run: true` first for non-trivial/uncertain edits, multi-document `iwe_query` mutations, and destructive/structural tools (`iwe_delete`, `iwe_rename`, `iwe_extract`, `iwe_inline`).
+   - **`iwe_query` YAML syntax:** `$`-keys select, bare keys configure; block operators live **directly under `update:`** (never under `content:`):
+     - Read blocks: `filter: { $key: <k> }` + `project: { hits: { $blocks: { $text: "<q>" } } }`
+     - Frontmatter/block update: `filter: { $key: <k> }`, `expect: 1`, `update: { $set: { field: val }, $replaceText: { $text: "<match>", from: "<exact>", to: "<new>", expect: 1 } }` (note: omitting `from` replaces the entire block's own text).
+5. **Scoped verification:**
+   - For `iwe_patch` edits: inspect the returned `diff`, `structure` (`frontmatter_present`/`frontmatter_changed`, `h1_count`), and remote stats warnings — no extra full-page `iwe_retrieve` is needed unless `h1_count !== 1`, headings/frontmatter changed unexpectedly, or warnings need investigation.
+   - For `iwe_create`, `iwe_update`, `iwe_query`, or structural ops: verify frontmatter + single H1 + affected hierarchy once afterward and resolve material graph warnings. Report preservation as verified only when checked.
 
 ## Failure recovery & safety
 
@@ -50,4 +60,4 @@ Follow `Work/EnduringContextPreserving` (`anchor`, `detail-log`, `archive`) and 
 
 ## Final handoff
 
-Return a concise handoff with: changed keys, short summary, frontmatter verification status, heading verification status, and any `BLOCKED: INVARIANT_CONFLICT`, unresolved ambiguity, or follow-up. Do not paste full pages or exhaustive diffs.
+Return a concise handoff with: changed keys, short summary, compact `iwe_patch` diff (when concise) or change receipt, frontmatter & single-H1 verification status, stats warning status, and any `BLOCKED: INVARIANT_CONFLICT`, unresolved ambiguity, or follow-up. Do not paste full pages or exhaustive diffs.

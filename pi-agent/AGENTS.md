@@ -51,7 +51,7 @@ State adopted designs and current facts affirmatively; eliminate orphan negation
 
 Delegate broad/cross-note discovery to `iwe-searcher` in foreground/blocking mode, then retrieve and inspect relevant notes yourself. Retrieve `anchor` and context pages via `iwe_retrieve` **in full without `max_document_tokens` or `max_tokens` caps** (batch calls rather than truncating), and pass exact keys to non-exploratory subagents.
 
-Delegate every IWE mutation to `iwe-page-editor` with forked context (async by default when independent work remains; blocking otherwise), passing intended outcome, exact keys, concrete facts, and constraints. Never run conflicting IWE mutations concurrently; serialize structural updates. Retrieve and review every changed page after completion.
+Delegate every IWE mutation to `iwe-page-editor` with forked context (async by default when independent work remains; blocking otherwise), passing intended outcome, exact keys, concrete facts, and constraints (for local Markdown file uploads/rewrites, pass the absolute local file path so `iwe-page-editor` uses `content_path` instead of re-emitting full bodies). Never run conflicting IWE mutations concurrently; serialize structural updates. After completion, retrieve and review `anchor` pages, major rewrites, and any pages with warnings; for routine non-`anchor` `iwe_patch` edits with clean diff/structure receipts and zero warnings, reviewing the returned receipt is sufficient.
 
 ## Active context pruning (ACP)
 

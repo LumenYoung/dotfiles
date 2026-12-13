@@ -72,7 +72,7 @@ relocation outside skill roots.
   still happens through `skills/global/` symlinks.
 - `optin-skills/` is propagated to `~/.config/optin-skills` and can be included by both `--core`
   and `--agents` because shell wrappers may reference it while agent commands consume it.
-- `mcp/` is propagated to `~/.config/mcp` by `--agents`. Keep shared MCP server definitions and adapter policy in `mcp/mcp.json` so Paseo's per-session `--mcp-config` override does not hide them. This file uses the adapter/shared schema, not Pi's native `mcp.json` schema; store credentials only as environment-variable references.
+- `mcp/` is propagated to `~/.config/mcp` by `--agents`. Keep shared MCP server definitions, adapter policy, and the shared IWE stdio↔HTTP proxy (`mcp/iwe-mcp-proxy.mjs`, which adds client-side `content_path` on `iwe_create`/`iwe_update` and `iwe_patch` backed by raw `iwe://documents/{key}` + `iwe_update`) in `mcp/` so Paseo's per-session `--mcp-config` override does not hide them and Pi + Antigravity expose identical IWE tools. `mcp/mcp.json` uses the adapter/shared schema, not Pi's native `mcp.json` schema; store credentials only as environment-variable references.
 - `pi-acp.json` is propagated to `~/.pi/acp.json` by `--agents`; ACP reads global settings outside the managed agent directory.
 - Each agent may still have its own skill directory for agent-specific or tool-installed skills.
 
@@ -93,7 +93,7 @@ relocation outside skill roots.
   - `gemini/config/skills/<skill>` → `../../../skills/global/<skill>` (Antigravity `agy` scans `~/.gemini/config/skills/` one level deep, so each shared skill is linked directly under `gemini/config/skills/`; plugin-scoped skills stay under `gemini/config/plugins/<plugin>/`)
 - Antigravity (`agy`) managed plugins under `gemini/config/plugins/`:
   - `pi-intercom`: native `pi-intercom` broker integration (MCP server, hooks, `/alias`, Herdr idle wake)
-  - `iwe`: IWE MCP stdio→HTTP proxy (reads endpoint/token env from `~/.config/mcp/mcp.json`, no secrets in git), IWE workflow rules, and `iwe-searcher`/`iwe-page-editor` subagents
+  - `iwe`: IWE MCP plugin symlinking `src/iwe-mcp-proxy.mjs` → `../../../../../mcp/iwe-mcp-proxy.mjs` (shared stdio↔HTTP proxy with `content_path` + `iwe_patch`, no secrets in git), IWE workflow rules, and `iwe-searcher`/`iwe-page-editor` subagents
   - `global-rules`: universal agent guidelines ported from `pi-agent/AGENTS.md`
   - `enduring-context`: SessionStart & post-compaction CHECKPOINT reload hooks for supervisor sessions (supports alias/env matching and `agy --agent supervisor`)
   - `herdr-context`: read-only Herdr environment verification and adapter guidance at SessionStart

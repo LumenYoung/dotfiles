@@ -4,12 +4,15 @@
   },
   "mcpServers": {
     "iwe": {
-      "url": "https://mem.lumeny.io/mcp",
-      "auth": "bearer",
-      "bearerTokenEnv": "IWE_KEY",
+      "command": "node",
+      "args": ["~/.config/mcp/iwe-mcp-proxy.mjs"],
       "lifecycle": "lazy",
       "exposeResources": false,
-      "directTools": true
+      "directTools": true,
+      "env": {
+        "IWE_MCP_URL": "https://mem.lumeny.io/mcp",
+        "IWE_TOKEN_ENV": "IWE_KEY"
+      }
     }
   }
 }
