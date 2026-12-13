@@ -1,6 +1,6 @@
 ## IWE knowledge-base workflow
 
-Before any IWE operation against the knowledge base, load the `iwe-kb-bootstrap` skill so you discover the correct instruction entrypoint for the active IWE access profile.
+Before any IWE operation against the knowledge base, follow the `<iwe_kb_profile>` block injected at session start when present; otherwise load the `iwe-kb-bootstrap` skill so you discover the correct instruction entrypoint for the active IWE access profile.
 
 Delegate broad, unfamiliar, or cross-note discovery to the `iwe-searcher` subagent. Because Antigravity subagents run in a fresh isolated context and cannot see the parent conversation, always pass a self-contained query with relevant terms, entities, and context. Treat its handoff as retrieval guidance: retrieve and inspect the relevant notes yourself before relying on them. Once the relevant keys are known, retrieve them directly rather than delegating repeated discovery, and pass exact keys to non-exploratory subagents. When retrieving `anchor` or context pages via `iwe_retrieve` (for yourself or when handing context to other agents/subagents), **never set `max_document_tokens` or `max_tokens` caps** — retrieve pages in full (batch keys across multiple calls if needed rather than truncating).
 

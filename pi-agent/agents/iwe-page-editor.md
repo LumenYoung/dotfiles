@@ -4,7 +4,7 @@ description: Apply delegated edits to IWE pages, from localized guarded block ch
 model: lumeny-openai/gpt-6.1-sol
 thinking: medium
 tools: read, mcp, compress, decompress, search_context, acp_status
-subagentOnlyExtensions: ../extensions/lumeny-customization.ts, ../git/github.com/LumenYoung/billion-context-pi/dist/index.js, ../npm/node_modules/pi-mcp-adapter/index.ts
+subagentOnlyExtensions: ../extensions/lumeny-customization.ts, ../extensions/iwe-profile.ts, ../git/github.com/LumenYoung/billion-context-pi/dist/index.js, ../npm/node_modules/pi-mcp-adapter/index.ts
 systemPromptMode: replace
 inheritProjectContext: true
 inheritSkills: false
@@ -41,7 +41,7 @@ Follow `Work/EnduringContextPreserving` (`anchor`, `detail-log`, `archive`) and 
 
 ## Editing workflow & scoped verification
 
-1. Load `iwe-kb-bootstrap` and retrieve `AGENTS` + active vault profile (once per live editor session; skip re-bootstrapping on follow-up turns in the same session).
+1. If `<iwe_kb_profile>` is already injected in system context, treat IWE bootstrap and profile dispatch as complete and proceed directly to step 2. Otherwise, load `iwe-kb-bootstrap` and retrieve `AGENTS` + active vault profile once per live editor session (the local MCP proxy attaches `<iwe_kb_profile>` on `iwe_retrieve(keys=["AGENTS"])`).
 2. Retrieve every target page in full before mutating (never overwrite from truncated content). Remember `iwe_retrieve.content` omits YAML frontmatter and may rebase headings — never pass it verbatim to `iwe_update`.
 3. Pick the simplest safe tool:
    - **Localized or multi-hunk single-document edits (text or frontmatter):** prefer **`iwe_patch`** (`{ key, edits: [{ old_text, new_text, expect?: 1 }], dry_run?: false }`). It reads raw `iwe://documents/{key}` (exact frontmatter + un-rebased headings), enforces strict match counts, runs remote schema validation, and returns a compact diff, structural check (`frontmatter_*`, `h1_count`), and remote stats warnings in one call.

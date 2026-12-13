@@ -17,57 +17,22 @@
  */
 
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
+import {
+  DEFAULT_TOKEN_ENV,
+  DEFAULT_URL,
+  loadIweServerConfig,
+  parseSseMessages,
+  resolveRemoteProfile,
+} from "./iwe-profile-resolver.mjs";
 
-export const DEFAULT_URL = "https://mem.lumeny.io/mcp";
-export const DEFAULT_TOKEN_ENV = "IWE_KEY";
+export { DEFAULT_TOKEN_ENV, DEFAULT_URL, parseSseMessages };
 export const MAX_CONTENT_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_LINES = 200;
 
-export function loadServerConfig(env = process.env) {
-  const candidates = [
-    env.IWE_MCP_CONFIG,
-    path.join(os.homedir(), ".config", "mcp", "mcp.json"),
-  ].filter(Boolean);
-
-  let url = env.IWE_MCP_URL || DEFAULT_URL;
-  let tokenEnv = env.IWE_TOKEN_ENV || DEFAULT_TOKEN_ENV;
-
-  for (const file of candidates) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-      const iwe = parsed?.mcpServers?.iwe;
-      if (iwe && typeof iwe === "object") {
-        const configUrl =
-          typeof iwe.url === "string" && iwe.url.trim()
-            ? iwe.url.trim()
-            : typeof iwe.env?.IWE_MCP_URL === "string" && iwe.env.IWE_MCP_URL.trim()
-              ? iwe.env.IWE_MCP_URL.trim()
-              : null;
-        if (!env.IWE_MCP_URL && configUrl) {
-          url = configUrl;
-        }
-        const configTokenEnv =
-          typeof iwe.bearerTokenEnv === "string" && iwe.bearerTokenEnv.trim()
-            ? iwe.bearerTokenEnv.trim()
-            : typeof iwe.env?.IWE_TOKEN_ENV === "string" && iwe.env.IWE_TOKEN_ENV.trim()
-              ? iwe.env.IWE_TOKEN_ENV.trim()
-              : null;
-        if (!env.IWE_TOKEN_ENV && configTokenEnv) {
-          tokenEnv = configTokenEnv;
-        }
-        break;
-      }
-    } catch {
-      // Ignore missing or unreadable shared config and use defaults.
-    }
-  }
-
-  return { url, tokenEnv };
-}
+export const loadServerConfig = loadIweServerConfig;
 
 export const IWE_PATCH_TOOL_SCHEMA = {
   name: "iwe_patch",
@@ -496,34 +461,6 @@ export function buildCompactDiff(beforeText, afterText, { context = 2, maxLines 
   return out.join("\n");
 }
 
-export function parseSseMessages(bodyText) {
-  const messages = [];
-  const events = bodyText.split(/\r?\n\r?\n/);
-  for (const rawEvent of events) {
-    if (!rawEvent.trim()) continue;
-    const dataLines = [];
-    for (const line of rawEvent.split(/\r?\n/)) {
-      if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).trimStart());
-      }
-    }
-    if (dataLines.length === 0) continue;
-    const payload = dataLines.join("\n").trim();
-    if (!payload || payload === "[DONE]") continue;
-    try {
-      const parsed = JSON.parse(payload);
-      if (Array.isArray(parsed)) {
-        messages.push(...parsed);
-      } else {
-        messages.push(parsed);
-      }
-    } catch {
-      // Skip non-JSON SSE control frames.
-    }
-  }
-  return messages;
-}
-
 export function createIweProxy({
   url,
   tokenEnv = DEFAULT_TOKEN_ENV,
@@ -891,6 +828,16 @@ export function createIweProxy({
       return;
     }
 
+    const isAgentsBootstrapRead =
+      msg?.method === "tools/call" &&
+      msg?.params?.name === "iwe_retrieve" &&
+      Array.isArray(msg?.params?.arguments?.keys) &&
+      msg.params.arguments.keys.length === 1 &&
+      msg.params.arguments.keys[0] === "AGENTS" &&
+      !msg.params.arguments.search &&
+      !msg.params.arguments.fuzzy &&
+      !msg.params.arguments.expand;
+
     for (const item of items) {
       if (msg?.method === "initialize" && item?.result?.protocolVersion) {
         protocolVersion = String(item.result.protocolVersion);
@@ -904,6 +851,33 @@ export function createIweProxy({
           },
         });
         continue;
+      }
+      if (
+        isAgentsBootstrapRead &&
+        item?.result &&
+        !item.result.isError &&
+        Array.isArray(item.result.content)
+      ) {
+        try {
+          const resolved = await resolveRemoteProfile({
+            url: MCP_URL,
+            token: cleanToken,
+            env,
+            fetchImpl,
+          });
+          if (resolved?.xml) {
+            writeStdout({
+              ...item,
+              result: {
+                ...item.result,
+                content: [...item.result.content, { type: "text", text: resolved.xml }],
+              },
+            });
+            continue;
+          }
+        } catch {
+          // Best-effort profile attachment; preserve base AGENTS response on error.
+        }
       }
       writeStdout(item);
     }

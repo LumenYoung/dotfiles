@@ -1,0 +1,11 @@
+{
+  "iwe-profile": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./src/iwe-profile-hook.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

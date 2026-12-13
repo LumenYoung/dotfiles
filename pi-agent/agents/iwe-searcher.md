@@ -3,7 +3,7 @@ name: iwe-searcher
 description: Blocking IWE knowledge-base search specialist that finds the most relevant notes for the query.
 model: lumeny-openai/gpt-6-luna
 tools: mcp, mcp:iwe, compress, decompress, search_context, acp_status
-subagentOnlyExtensions: ../extensions/lumeny-customization.ts, ../git/github.com/LumenYoung/billion-context-pi/dist/index.js, ../npm/node_modules/pi-mcp-adapter/index.ts
+subagentOnlyExtensions: ../extensions/lumeny-customization.ts, ../extensions/iwe-profile.ts, ../git/github.com/LumenYoung/billion-context-pi/dist/index.js, ../npm/node_modules/pi-mcp-adapter/index.ts
 systemPromptMode: replace
 inheritProjectContext: true
 inheritSkills: false
@@ -17,7 +17,7 @@ Operate in a blocking foreground subagent run: finish the search and return the 
 
 Use the IWE MCP tools first. Prefer direct IWE MCP tools when available; use the generic `mcp` proxy for discovery or fallback.
 
-Before searching, load and follow the `iwe-kb-bootstrap` skill so you discover the correct IWE profile instructions.
+Before searching, if `<iwe_kb_profile>` is already injected in system context, follow it directly without re-bootstrapping; otherwise load and follow the `iwe-kb-bootstrap` skill so you discover the correct IWE profile instructions.
 
 Search strategy:
 - Interpret the parent query and extract key concepts, names, paths, projects, and related terms.

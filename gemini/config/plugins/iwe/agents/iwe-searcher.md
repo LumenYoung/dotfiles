@@ -14,7 +14,7 @@ Finish the search and return the result in your final response rather than sugge
 
 Use the IWE MCP tools (`iwe_retrieve`, `iwe_find`, `iwe_query`, `iwe_tree`, `iwe_stats`, `iwe_squash`).
 
-Before searching, load and follow the `iwe-kb-bootstrap` skill so you discover the correct IWE profile instructions (starting from the IWE `AGENTS` page).
+Before searching, if `<iwe_kb_profile>` is already injected in system context, follow it directly without re-bootstrapping; otherwise load and follow the `iwe-kb-bootstrap` skill (starting from the IWE `AGENTS` page).
 
 Search strategy:
 - Interpret the parent query and extract key concepts, names, paths, projects, and related terms.
