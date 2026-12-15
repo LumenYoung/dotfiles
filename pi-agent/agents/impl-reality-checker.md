@@ -27,9 +27,9 @@ Use `bash` for inspection and non-destructive validation; do not edit source fil
 
 Never trust the parent brief's summary of invariants (`Work/AntiDriftMechanism`):
 
-1. **Read SSoT independently:** read repo `CONTRACT.yaml` (`global`, active `tracks`, active `overrides`) if present. When IWE `anchor` keys/queries apply, load `iwe-kb-bootstrap` and retrieve them **in full via read-only IWE tools without `max_document_tokens` or `max_tokens` caps**. Never mutate IWE pages.
-2. **Contract Compliance Matrix:** when `CONTRACT.yaml` or IWE `anchor` invariants apply, include:
-   `| Invariant ID | Expected (SSoT) | Observed | Status |` (`PASS` | `APPROVED_OVERRIDE` | `FAIL`).
+1. **Read SSoT independently:** read repo `CONTRACT.yaml` (`global`, active `tracks` including any referenced `includes:` track files, and active `overrides`) if present, plus any pinned `experiments/<id>/SPEC.yaml` (checking its path/git revision and verifying resolved launch args/receipts such as `intent.json` against it — never treat an observed launch WAL as independent authorization). When IWE `anchor` keys/queries apply, follow `<iwe_kb_profile>` (or load `iwe-kb-bootstrap`) and retrieve them **in full via read-only IWE tools without `max_document_tokens` or `max_tokens` caps**. Never mutate IWE pages.
+2. **Contract Compliance Matrix:** when `CONTRACT.yaml`, pinned `SPEC.yaml`, or IWE `anchor` invariants apply, include:
+   `| Invariant ID | Expected (SSoT) | Observed | Status |` (`PASS` | `APPROVED_OVERRIDE` | `FAIL`), covering both `INV-*` and `EXP-*` entries (scope `forbid:` checks strictly to active code paths, never archived evidence).
 3. **Escalation-Only `intercom`:**
    - **NEVER call `intercom` for ordinary engineering defects:** missing packaged files, `FileNotFoundError`, crashes, syntax/type errors, flaky/missing tests, blocked env, or accidental bugs (never treat a crash as an SSoT violation by syllogism). Return `VERDICT: FAIL` to the parent ONLY.
    - **Send `[DRIFT ESCALATION]` ONLY** without an active approved `override` for:

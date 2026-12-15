@@ -15,6 +15,8 @@ Syntax conventions in TODO_TREE.md:
       * assignee:   agent or human name
       * eta:        freeform ETA string
       * iwe:        IWE page key or `none`
+      * spec:       git-tracked per-experiment SPEC.yaml path (e.g. experiments/<id>/SPEC.yaml) or `none`
+      * track:      optional track label (only when no [spec:] is set; SPEC.yaml owns `track:` as SSoT)
       * artifact:   terminal deliverable path(s) (e.g., review HTML, manifest, CPFS slug, or `none`); alias `artifacts`
   - Special bottom sections (excluded from active topic parsing):
       ## Paused
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -48,6 +51,7 @@ class Node:
     indent: int  # -1 for topic, >=0 for item
     title: str
     meta: dict[str, str] = field(default_factory=dict)
+    dup_conflicts: list[str] = field(default_factory=list)
     extra_lines: list[int] = field(default_factory=list)  # continuation / non-status lines
     children: list["Node"] = field(default_factory=list)
     parent: "Node | None" = None
@@ -78,8 +82,9 @@ class Node:
         return all(n.status == "DONE" for n in self.subtree_nodes())
 
 
-def parse_meta(text: str) -> tuple[str, dict[str, str]]:
+def parse_meta(text: str) -> tuple[str, dict[str, str], list[str]]:
     meta: dict[str, str] = {}
+    dup_conflicts: list[str] = []
     for m in META_RE.finditer(text):
         key = m.group(1).strip().lower()
         val = m.group(2).strip()
@@ -87,10 +92,54 @@ def parse_meta(text: str) -> tuple[str, dict[str, str]]:
             meta[key] = val
         elif key in ("deps", "artifact", "artifacts"):
             meta[key] = meta[key] + ", " + val
+        elif meta[key] != val:
+            dup_conflicts.append(f"duplicate conflicting `[{key}: ...]` (`{meta[key]}` vs `{val}`)")
     # Clean title by stripping trailing metadata tags for display
     title = META_RE.sub("", text)
     title = re.sub(r"\s+", " ", title).strip(" -—`")
-    return title, meta
+    return title, meta, dup_conflicts
+
+
+SPEC_TRACK_RE = re.compile(r"^(?:track|inherits_track)\s*:\s*(.+?)\s*$", re.MULTILINE)
+
+
+def parse_spec_track(spec_text: str) -> str | None:
+    m = SPEC_TRACK_RE.search(spec_text)
+    if not m:
+        return None
+    val = m.group(1).strip()
+    if not val or val.startswith("#"):
+        return None
+    dq = re.match(r'^"([^"]*)"(?:\s+#.*)?$', val)
+    if dq:
+        return dq.group(1).strip() or None
+    sq = re.match(r"^'([^']*)'(?:\s+#.*)?$", val)
+    if sq:
+        return sq.group(1).strip() or None
+    val = re.split(r"\s+#", val, maxsplit=1)[0].strip()
+    if not val or val.lower() in ("null", "~"):
+        return None
+    return val
+
+
+def check_git_ignored(repo_root: Path, rel_paths: list[str]) -> set[str]:
+    """Return subset of validated in-repo rel_paths that git reports as ignored (best-effort)."""
+    if not rel_paths:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "check-ignore", "--stdin", "-z"],
+            input="\0".join(rel_paths) + "\0",
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if proc.returncode not in (0, 1):
+            return set()
+        return {entry for entry in proc.stdout.split("\0") if entry}
+    except (OSError, subprocess.SubprocessError):
+        return set()
 
 
 def parse_tree(lines: list[str]) -> tuple[list[Node], dict[str, int]]:
@@ -105,7 +154,7 @@ def parse_tree(lines: list[str]) -> tuple[list[Node], dict[str, int]]:
         if hm:
             in_special = False
             status, rest = hm.group(1), hm.group(2)
-            title, meta = parse_meta(rest)
+            title, meta, dup_conflicts = parse_meta(rest)
             node = Node(
                 kind="topic",
                 status=status,
@@ -114,6 +163,7 @@ def parse_tree(lines: list[str]) -> tuple[list[Node], dict[str, int]]:
                 indent=-1,
                 title=title,
                 meta=meta,
+                dup_conflicts=dup_conflicts,
             )
             topics.append(node)
             current_topic = node
@@ -137,7 +187,7 @@ def parse_tree(lines: list[str]) -> tuple[list[Node], dict[str, int]]:
         if im:
             indent = len(im.group(1))
             status, rest = im.group(2), im.group(3)
-            title, meta = parse_meta(rest)
+            title, meta, dup_conflicts = parse_meta(rest)
             while len(stack) > 1 and stack[-1].indent >= indent:
                 stack.pop()
             parent = stack[-1]
@@ -149,6 +199,7 @@ def parse_tree(lines: list[str]) -> tuple[list[Node], dict[str, int]]:
                 indent=indent,
                 title=title,
                 meta=meta,
+                dup_conflicts=dup_conflicts,
                 parent=parent,
             )
             parent.children.append(node)
@@ -231,7 +282,7 @@ def cmd_status(tree_path: Path, archive_path: Path, stale_mins: int) -> int:
     archived_ids: set[str] = set()
     if archive_path.exists():
         for line in archive_path.read_text(encoding="utf-8").splitlines():
-            _, m = parse_meta(line)
+            _, m, _ = parse_meta(line)
             if "id" in m:
                 archived_ids.add(m["id"].strip())
 
@@ -242,11 +293,18 @@ def cmd_status(tree_path: Path, archive_path: Path, stale_mins: int) -> int:
     stale: list[tuple[Node, int]] = []
     warnings: list[str] = []
 
+    repo_root = tree_path.resolve().parent
+    spec_refs_to_check: list[tuple[Node, str]] = []
     seen_ids: dict[str, int] = {}
     for t in topics:
         if "iwe" not in t.meta:
             warnings.append(f"L{t.line_no+1}: Topic missing `[iwe: ...]` — {t.title[:50]}")
         for n in t.subtree_nodes():
+            for conflict in n.dup_conflicts:
+                warnings.append(f"L{n.line_no+1}: {conflict} in `{n.node_id or n.title[:35]}`")
+            spec_val = n.meta.get("spec")
+            if spec_val and spec_val.lower() != "none":
+                spec_refs_to_check.append((n, spec_val))
             if n.node_id:
                 if n.node_id in seen_ids:
                     warnings.append(f"L{n.line_no+1}: Duplicate id `{n.node_id}` (first at L{seen_ids[n.node_id]+1})")
@@ -276,6 +334,71 @@ def cmd_status(tree_path: Path, archive_path: Path, stale_mins: int) -> int:
                             stale.append((n, age))
                 else:
                     warnings.append(f"L{n.line_no+1}: [RUNNING] missing `[dispatched: ...]` — {n.title[:40]}")
+
+    # Validate [spec: ...] pointers: inside repo, exists, git-tracked (not ignored), and track consistency
+    valid_specs: list[tuple[Node, str, Path, str, str]] = []
+    for n, spec_rel in spec_refs_to_check:
+        if Path(spec_rel).is_absolute():
+            warnings.append(f"L{n.line_no+1}: `[spec: {spec_rel}]` must be a repo-relative tracked path")
+            continue
+        lexical_path = Path(repo_root / spec_rel)
+        try:
+            # Check symlink-resolved path stays inside repo_root
+            candidate = lexical_path.resolve()
+            canonical_rel = candidate.relative_to(repo_root).as_posix()
+        except (ValueError, OSError):
+            warnings.append(f"L{n.line_no+1}: `[spec: {spec_rel}]` escapes repository root")
+            continue
+        # Also verify the un-resolved lexical path does not traverse outside repo_root
+        try:
+            lexical_in_repo = Path(
+                *(p for p in Path(spec_rel).parts if p not in ("", "."))
+            )
+            if ".." in lexical_in_repo.parts:
+                # Re-check normalized lexical path without following symlinks
+                norm_parts: list[str] = []
+                for part in Path(spec_rel).parts:
+                    if part in ("", "."):
+                        continue
+                    if part == "..":
+                        if not norm_parts:
+                            raise ValueError("escapes")
+                        norm_parts.pop()
+                    else:
+                        norm_parts.append(part)
+                lexical_rel = "/".join(norm_parts)
+            else:
+                lexical_rel = lexical_in_repo.as_posix()
+        except ValueError:
+            warnings.append(f"L{n.line_no+1}: `[spec: {spec_rel}]` escapes repository root")
+            continue
+        if not candidate.is_file():
+            warnings.append(f"L{n.line_no+1}: Missing `[spec: {spec_rel}]` — {n.node_id or n.title[:40]}")
+            continue
+        valid_specs.append((n, spec_rel, candidate, lexical_rel, canonical_rel))
+
+    git_query_paths = sorted(
+        {p for _, _, _, lex, can in valid_specs for p in (lex, can) if p}
+    )
+    ignored_specs = check_git_ignored(repo_root, git_query_paths)
+    spec_track_cache: dict[str, str | None] = {}
+    for n, spec_rel, candidate, lexical_rel, canonical_rel in valid_specs:
+        if lexical_rel in ignored_specs or canonical_rel in ignored_specs:
+            warnings.append(
+                f"L{n.line_no+1}: `[spec: {spec_rel}]` is gitignored — move run specs to a git-tracked path (e.g. experiments/<id>/SPEC.yaml)"
+            )
+        if canonical_rel not in spec_track_cache:
+            try:
+                spec_track_cache[canonical_rel] = parse_spec_track(candidate.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError):
+                spec_track_cache[canonical_rel] = None
+        spec_track = spec_track_cache[canonical_rel]
+        if not spec_track:
+            warnings.append(f"L{n.line_no+1}: `[spec: {spec_rel}]` missing top-level `track:` field")
+        elif "track" in n.meta and n.meta["track"].strip() != spec_track:
+            warnings.append(
+                f"L{n.line_no+1}: Conflicting `[track: {n.meta['track']}]` vs SPEC.yaml track `{spec_track}` (`{spec_rel}`) — SPEC.yaml is SSoT"
+            )
 
     print(f"=== TODO_TREE Status ({now.strftime('%Y-%m-%d %H:%MZ')}) ===")
     print(f"Topics: {len(topics)} | RUNNING: {len(running)} | WAITING: {len(waiting)} | OPEN: {len(open_unstarted)}")

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -189,5 +189,55 @@ test("buildReloadInstruction includes Item 3 Frozen Project Contract when presen
     rmSync(dirDefault, { recursive: true, force: true });
     rmSync(dirCustom, { recursive: true, force: true });
     rmSync(dirDisabled, { recursive: true, force: true });
+  }
+});
+
+test("buildReloadInstruction expands safe contract includes (including symlinked repoRoot and flow lists) and blocks escapes", () => {
+  const outer = mkdtempSync(join(tmpdir(), "pi-ec-sym-"));
+  const dir = makeWorkspace();
+  const linkDir = join(outer, "repo-link");
+  const outsideFile = join(outer, "outside.yaml");
+  try {
+    writeFileSync(outsideFile, "invariants: []\n");
+    mkdirSync(join(dir, "tracks"), { recursive: true });
+    const trackA = join(dir, "tracks", "track-a.yaml");
+    const trackB = join(dir, "tracks", "track-b.yaml");
+    writeFileSync(trackA, "invariants: []\n");
+    writeFileSync(trackB, "invariants: []\n");
+    symlinkSync(outsideFile, join(dir, "tracks", "sym-escape.yaml"));
+    symlinkSync(dir, linkDir);
+
+    // Block list + comment-only item + missing + escapes (opened via symlinked repoRoot)
+    writeFileSync(
+      join(dir, "CONTRACT.yaml"),
+      [
+        "version: 2",
+        "includes:",
+        '  - "tracks/track-a.yaml" # valid track include',
+        "  - # comment-only entry ignored",
+        "  - tracks/missing.yaml",
+        "  - ../escape.yaml",
+        "  - tracks/sym-escape.yaml",
+        "global: []",
+      ].join("\n"),
+    );
+    const cfgViaLink = findProjectConfig(linkDir)!;
+    const msgLink = buildReloadInstruction(cfgViaLink, "session_compact");
+    assert.ok(msgLink.includes(`and included track file(s): ${join(linkDir, "tracks", "track-a.yaml")}`));
+    assert.ok(msgLink.includes("tracks/missing.yaml"));
+    assert.ok(msgLink.includes("../escape.yaml"));
+    assert.ok(msgLink.includes("tracks/sym-escape.yaml"));
+    assert.ok(!msgLink.includes("comment-only"));
+
+    // Flow list syntax
+    writeFileSync(
+      join(dir, "CONTRACT.yaml"),
+      'version: 2\nincludes: ["tracks/track-a.yaml", \'tracks/track-b.yaml\']\nglobal: []\n',
+    );
+    const msgFlow = buildReloadInstruction(findProjectConfig(dir)!, "session_start");
+    assert.ok(msgFlow.includes(`${trackA}, ${trackB}`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(outer, { recursive: true, force: true });
   }
 });

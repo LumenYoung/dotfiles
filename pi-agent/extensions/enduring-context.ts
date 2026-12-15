@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const DEFAULT_ACP_RELOAD_TOKEN_THRESHOLD = 20_000;
 
@@ -227,6 +227,99 @@ export function evaluateAcpDelta(
   return null;
 }
 
+function unquoteContractScalar(raw: string): string {
+  const value = raw.trim();
+  if (!value || value.startsWith("#")) return "";
+  const dq = value.match(/^"([^"]*)"(?:\s+#.*)?$/);
+  if (dq) return dq[1].trim();
+  const sq = value.match(/^'([^']*)'(?:\s+#.*)?$/);
+  if (sq) return sq[1].trim();
+  return value.replace(/\s+#.*$/, "").trim();
+}
+
+function isInsideRoot(rel: string): boolean {
+  return Boolean(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+export function parseContractIncludes(yamlText: string): string[] {
+  const lines = yamlText.split(/\r?\n/);
+  const includes: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(/^includes\s*:\s*(.*)$/);
+    if (!match) continue;
+    const rest = match[1].trim();
+    if (rest.startsWith("[")) {
+      const endIdx = rest.indexOf("]");
+      const inner = endIdx !== -1 ? rest.slice(1, endIdx) : rest.slice(1);
+      for (const part of inner.split(",")) {
+        const item = unquoteContractScalar(part);
+        if (item && !includes.includes(item)) includes.push(item);
+      }
+      break;
+    }
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const next = lines[j];
+      if (!next.trim() || /^\s*#/.test(next)) continue;
+      const itemMatch = next.match(/^\s*-\s+(.+)$/);
+      if (!itemMatch) break;
+      const item = unquoteContractScalar(itemMatch[1]);
+      if (item && !includes.includes(item)) includes.push(item);
+    }
+    break;
+  }
+  return includes;
+}
+
+export function resolveContractIncludes(
+  repoRoot: string,
+  contractPath: string,
+): { includedPaths: string[]; missingIncludes: string[] } {
+  const includedPaths: string[] = [];
+  const missingIncludes: string[] = [];
+  let raw: string;
+  try {
+    raw = readFileSync(contractPath, "utf8");
+  } catch {
+    return { includedPaths, missingIncludes };
+  }
+  const declared = parseContractIncludes(raw);
+  if (declared.length === 0) return { includedPaths, missingIncludes };
+
+  const lexicalRoot = resolve(repoRoot);
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = realpathSync(repoRoot);
+  } catch {
+    canonicalRoot = lexicalRoot;
+  }
+  const baseDir = dirname(contractPath);
+
+  for (const rel of declared) {
+    if (isAbsolute(rel)) {
+      missingIncludes.push(rel);
+      continue;
+    }
+    const candidate = resolve(baseDir, rel);
+    const lexicalRel = relative(lexicalRoot, candidate);
+    if (!isInsideRoot(lexicalRel)) {
+      missingIncludes.push(rel);
+      continue;
+    }
+    try {
+      const realCandidate = realpathSync(candidate);
+      const realRel = relative(canonicalRoot, realCandidate);
+      if (!isInsideRoot(realRel) || !statSync(realCandidate).isFile()) {
+        missingIncludes.push(rel);
+        continue;
+      }
+      if (!includedPaths.includes(candidate)) includedPaths.push(candidate);
+    } catch {
+      missingIncludes.push(rel);
+    }
+  }
+  return { includedPaths, missingIncludes };
+}
+
 export function buildReloadInstruction(config: EnduringContextConfig, reason: string): string {
   const todoPath = join(config.repoRoot, config.todo_tree);
   const root = config.iwe_root;
@@ -256,14 +349,19 @@ export function buildReloadInstruction(config: EnduringContextConfig, reason: st
     `   """)`,
     `   Then call iwe_retrieve on the returned keys in full — DO NOT set max_document_tokens or max_tokens (no token caps on anchor reloads; batch keys across multiple calls if needed rather than truncating).`,
   ];
-  if (hasContract) {
+  if (hasContract && contractPath) {
+    const { includedPaths, missingIncludes } = resolveContractIncludes(config.repoRoot, contractPath);
+    const includeClause =
+      includedPaths.length > 0 ? ` and included track file(s): ${includedPaths.join(", ")}` : "";
+    const missingClause =
+      missingIncludes.length > 0 ? ` [WARNING: unresolved contract include(s): ${missingIncludes.join(", ")}]` : "";
     lines.push(
-      `3. Frozen Project Contract: read ${contractPath} (frozen project invariants; read-only SSoT unless explicitly authorized by the user).`,
+      `3. Frozen Project Contract: read ${contractPath}${includeClause} (frozen project invariants; read-only SSoT unless explicitly authorized by the user).${missingClause}`,
     );
   }
   const guardNum = hasContract ? 4 : 3;
   lines.push(
-    `${guardNum}. Writeback & Delegation Guardrails: route raw SHAs/pod receipts/long logs to "detail-log" pages (keep "${tag}" pages as coherent narrative anchors), record 4-element decisions (Decision/Scope/Context/Revisit) in matching "${tag}" pages, and pass 1-2 relevant "${tag}" page keys when briefing workers/subagents — instructing them to retrieve those pages in full without max_document_tokens or max_tokens caps.`,
+    `${guardNum}. Writeback & Delegation Guardrails: route raw SHAs/pod receipts/long logs to "detail-log" pages (keep "${tag}" pages as coherent narrative anchors; never put ephemeral pre-run SHAs or active caps in "${tag}" pages), record 4-element decisions (Decision/Scope/Context/Revisit) in matching "${tag}" pages, and pass 1-2 relevant "${tag}" page keys when briefing workers/subagents — instructing them to retrieve those pages in full without max_document_tokens or max_tokens caps.`,
     `</enduring_context_reload>`,
   );
   return lines.join("\n");

@@ -156,3 +156,65 @@ test("includes Item 3 Frozen Project Contract when contract_file exists, and omi
   assert.ok(msgDisabled);
   assert.ok(!msgDisabled.includes("Frozen Project Contract"));
 });
+
+test("expands safe contract includes (including symlinked repoRoot and flow lists) and blocks escapes", () => {
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), "ec-sym-"));
+  const dir = makeTempProject({
+    iwe_root: "ProjRoot",
+    anchor_tag: "anchor",
+    todo_tree: "TODO_TREE.md",
+    reload_scope: "supervisor_only",
+    supervisor_aliases: ["proj-0-agy"],
+  });
+  const linkDir = path.join(outer, "repo-link");
+  const outsideFile = path.join(outer, "outside.yaml");
+  fs.writeFileSync(outsideFile, "invariants: []\n", "utf8");
+  fs.mkdirSync(path.join(dir, "tracks"), { recursive: true });
+  const trackA = path.join(dir, "tracks", "track-a.yaml");
+  const trackB = path.join(dir, "tracks", "track-b.yaml");
+  fs.writeFileSync(trackA, "invariants: []\n", "utf8");
+  fs.writeFileSync(trackB, "invariants: []\n", "utf8");
+  fs.symlinkSync(outsideFile, path.join(dir, "tracks", "sym-escape.yaml"));
+  fs.symlinkSync(dir, linkDir);
+
+  fs.writeFileSync(
+    path.join(dir, "CONTRACT.yaml"),
+    [
+      "version: 2",
+      "includes:",
+      '  - "tracks/track-a.yaml" # track include',
+      "  - # comment-only ignored",
+      "  - tracks/missing.yaml",
+      "  - ../escape.yaml",
+      "  - tracks/sym-escape.yaml",
+      "global: []",
+    ].join("\n"),
+    "utf8",
+  );
+  const msgLink = evaluateHookEvent(
+    "SessionStart",
+    { workspacePaths: [linkDir], artifactDirectoryPath: linkDir },
+    { AGY_INTERCOM_ALIAS: "proj-0-agy" },
+  );
+  assert.ok(msgLink);
+  assert.ok(msgLink.includes(`and included track file(s): ${path.join(linkDir, "tracks", "track-a.yaml")}`));
+  assert.ok(msgLink.includes("tracks/missing.yaml"));
+  assert.ok(msgLink.includes("../escape.yaml"));
+  assert.ok(msgLink.includes("tracks/sym-escape.yaml"));
+  assert.ok(!msgLink.includes("comment-only"));
+
+  fs.writeFileSync(
+    path.join(dir, "CONTRACT.yaml"),
+    'version: 2\nincludes: ["tracks/track-a.yaml", \'tracks/track-b.yaml\']\nglobal: []\n',
+    "utf8",
+  );
+  const msgFlow = evaluateHookEvent(
+    "SessionStart",
+    { workspacePaths: [dir], artifactDirectoryPath: dir },
+    { AGY_INTERCOM_ALIAS: "proj-0-agy" },
+  );
+  assert.ok(msgFlow);
+  assert.ok(msgFlow.includes(`${trackA}, ${trackB}`));
+  fs.rmSync(outer, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true });
+});

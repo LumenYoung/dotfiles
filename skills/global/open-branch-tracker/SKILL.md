@@ -33,6 +33,7 @@ Attach concise bracketed tags directly to topics and actionable items:
 - `[opened: YYYY-MM-DD]` — creation date; `[dispatched: YYYY-MM-DD HH:MMZ]` — required UTC launch time on `[RUNNING]` items; optional `[eta: ...]`.
 - `[assignee: <agent-or-human>]` — current owner (e.g., `jevision-1`, `human`).
 - `[iwe: <exact-page-key-or-none>]` — associated IWE page(s).
+- `[spec: <repo-relative-path>]` — optional pointer to a **git-tracked** per-experiment run spec (e.g., `experiments/<id>/SPEC.yaml`; never under gitignored `/runs/`). `SPEC.yaml` owns `track:` as SSoT; avoid repeating `[track: ...]` on the line (if repeated, `todo_tree.py status` flags any conflict).
 - `[artifact: <path1>, <path2>]` (alias `[artifacts: ...]`) — concrete deliverable path(s), review HTML, summary report, `manifest.sha256`, or CPFS slug (`[artifact: none]` strictly for pure decision/housekeeping items).
 
 **Proactive stall check:** run `python3 ~/.pi/agent/skills/global/open-branch-tracker/scripts/todo_tree.py status --stale-mins 60`. If a `[RUNNING]` item is overdue, ping `[assignee: ...]` or inspect pod/disk logs instead of waiting passively.
