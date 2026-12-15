@@ -97,6 +97,7 @@ relocation outside skill roots.
   - `global-rules`: universal agent guidelines ported from `pi-agent/AGENTS.md`
   - `enduring-context`: SessionStart & post-compaction CHECKPOINT reload hooks for supervisor sessions (supports alias/env matching and `agy --agent supervisor`)
   - `herdr-context`: read-only Herdr environment verification and adapter guidance at SessionStart
+  - `impl-review`: read-only implementation verification (`impl-reality-checker`) and quality/simplicity review (`impl-quality-reviewer`) subagents plus parent delegation rules (model `inherit`, read-only IWE access)
 - Antigravity (`agy`) managed custom main agents under `gemini/config/agents/`:
   - `supervisor/agent.md`: `agy --agent supervisor` compaction-proof Agent Team Supervisor main agent (preloads `open-branch-tracker` and `enduring-context-curator`, keeps full native + MCP + IWE subagent toolset); paired with Pi's `pi-agent/extensions/supervisor-role.ts` (`/assign-supervisor` & `/unassign-supervisor`)
 - Antigravity (`agy`) local-only settings: keep `trustedWorkspaces` intact in the local working tree of `gemini/antigravity-cli/settings.json` (do not delete it locally), and never stage, commit, or push `trustedWorkspaces` entries to git.
