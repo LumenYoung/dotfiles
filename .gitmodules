@@ -16,3 +16,6 @@
 [submodule "skills/vendor/agent-skills"]
 	path = skills/vendor/agent-skills
 	url = https://github.com/mblode/agent-skills.git
+[submodule "pi-agent/vendor/SoL-Pi"]
+	path = pi-agent/vendor/SoL-Pi
+	url = https://github.com/NVlabs/SoL-Pi.git

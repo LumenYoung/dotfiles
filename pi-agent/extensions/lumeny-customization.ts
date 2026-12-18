@@ -31,6 +31,31 @@ const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   "gpt-5.4-mini": 256000,
 };
 
+type ModelCost = {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+};
+
+const ZERO_COST: ModelCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+// Official OpenAI list prices (USD per million tokens) so extensions such as
+// SoL-Pi v2 model-switch can rank strong/cheap pairs and estimate savings.
+const MODEL_COSTS: Record<string, ModelCost> = {
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+  "gpt-5.6-luna": { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 },
+  "gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
+  "gpt-6-sol": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+  "gpt-6.1-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  "gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  "gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 },
+  "gpt-5.6-sol": { input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 },
+  "gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+  "gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+  "gpt-6-astra": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
+};
+
 const MODEL_MAX_TOKENS: Record<string, number> = {
   // OpenRouter checks available credits against the requested output budget.
   "openrouter/google/gemini-4-neon": 65536,
@@ -184,7 +209,7 @@ export default async function lumenyCustomization(pi: ExtensionAPI) {
       input: ["text", "image"] as ("text" | "image")[],
       contextWindow: MODEL_CONTEXT_WINDOWS[id] ?? DEFAULT_CONTEXT_WINDOW,
       maxTokens: MODEL_MAX_TOKENS[id] ?? 32768,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: MODEL_COSTS[id] ?? ZERO_COST,
       thinkingLevelMap: {
         minimal: "low",
         low: "low",

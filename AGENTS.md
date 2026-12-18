@@ -4,6 +4,23 @@ This repository syncs configuration into per-agent config directories via `desti
 (using `propogate_dotfiles.py`). Each top-level entry in the repo can be symlinked into
 the destination path listed in `destination.yaml`.
 
+## Cross-machine portability
+
+This dotfiles repository is **cross-machine** (shared across hosts, usernames, and environments).
+Every tracked config, script, skill, and package reference must remain portable:
+
+- **No machine-specific absolute home paths** (e.g. `/home/<user>/...`) in tracked files. Use
+  `$HOME`, `~`, `${XDG_CONFIG_HOME}` / `${XDG_STATE_HOME}`, or repo-relative paths instead.
+- **No assumed external local checkouts** outside this repository (e.g. `~/git/<repo>/...` or
+  `../../git/<repo>/...`). External dependencies must use one of:
+  1. Remote package sources (`npm:...`, `git:...`) when the host tool supports them;
+  2. A git submodule inside this repository (pinned in `.gitmodules` and initialized by
+     `mise run ensure-submodules`) when a tool needs a local path or monorepo subdirectory
+     (e.g. `SoL-Pi/src/model-switch/pi`, `SoL-Pi/src/swarm`);
+  3. A reproducible `mise` task wired into `mise.toml` (`[tasks.setup]` / `install/setup.bash`).
+- **No committed secrets or host-only state** (API keys, private URLs/tokens, `trustedWorkspaces`,
+  runtime caches). Reference environment variables or generate host-local files outside git.
+
 ## Skills strategy
 
 This repo has four distinct skill roles:
@@ -82,6 +99,7 @@ relocation outside skill roots.
 - Gemini: `~/.gemini` → `dotfiles/gemini` (superpowers symlinked)
 - OpenCode: `~/.config/opencode` → `dotfiles/opencode` (superpowers symlinked)
 - Pi: `~/.pi/agent` → `dotfiles/pi-agent`
+  - Vendored SoL-Pi submodule: `pi-agent/vendor/SoL-Pi` (initialized via `mise run ensure-submodules`; exposes v1 `./vendor/SoL-Pi`, v2 Model Switch `./vendor/SoL-Pi/src/model-switch/pi`, and Swarm CLI via `mise run install-sol-pi-swarm` into `~/.local/bin/sol-pi-swarm` with host-local `~/.config/sol-pi-swarm/` keys/config)
 - Project-local skills: `dotfiles/.agents/skills`
 - Governed global skills source: `dotfiles/skills/global`
 - Vendored upstream skill/package source: `dotfiles/skills/vendor`

@@ -664,6 +664,82 @@ rm -f -- "${candidates[@]}"
 printf 'Removed %d legacy binaries.\n' "$removed_count"
 '''
 
+[tasks.install-sol-pi-swarm]
+description = "Install SoL-Pi Swarm CLI and runtime from the pinned submodule without committing secrets"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$PWD"
+sol_pi_root="$repo_root/pi-agent/vendor/SoL-Pi"
+installer="$sol_pi_root/src/swarm/install.sh"
+if [[ ! -x "$installer" ]]; then
+  echo "SoL-Pi submodule is not initialized; run: mise run ensure-submodules" >&2
+  exit 1
+fi
+
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/sol-pi-swarm"
+mkdir -p "$config_dir"
+openai_key_file="$config_dir/openai.key"
+anthropic_key_file="$config_dir/anthropic.key"
+
+write_key_if_missing() {
+  local file="$1" value="$2"
+  if [[ ! -s "$file" && -n "$value" ]]; then
+    ( umask 077; printf '%s\n' "$value" > "$file" )
+    chmod 600 "$file"
+  fi
+}
+
+write_key_if_missing "$openai_key_file" "${LUMENY_OPENAI_API_KEY:-${OPENAI_API_KEY:-}}"
+write_key_if_missing "$anthropic_key_file" "${VERSINE_API_KEY:-${ANTHROPIC_API_KEY:-}}"
+
+args=(
+  --yes
+  --sol-pi-path "$sol_pi_root"
+  --openai-key-file "$openai_key_file"
+  --anthropic-key-file "$anthropic_key_file"
+)
+
+openai_base="${LUMENY_OPENAI_BASE_URL:-}"
+if [[ -n "$openai_base" ]]; then
+  args+=(--openai-base-url "${openai_base%/}")
+fi
+
+anthropic_base="${VERSINE_BASE_URL:-}"
+if [[ -n "$anthropic_base" ]]; then
+  anthropic_base="${anthropic_base%/}"
+  [[ "$anthropic_base" == */v1 ]] || anthropic_base="${anthropic_base}/v1"
+  args+=(--anthropic-base-url "$anthropic_base")
+fi
+
+bash "$installer" "${args[@]}"
+
+# Cloudflare WAF (error 1010) rejects Python-urllib's default User-Agent on
+# gateway endpoints such as api.lumeny.io. Install a small sitecustomize shim
+# outside the upstream submodule so both foreground and --detach runs inherit it.
+site_dir="${SOL_PI_SWARM_HOME:-$HOME/.local/share/sol-pi-swarm}/site"
+mkdir -p "$site_dir"
+cat > "$site_dir/sitecustomize.py" <<'PY'
+import urllib.request
+
+_orig_init = urllib.request.OpenerDirector.__init__
+
+def _sol_pi_swarm_init(self):
+    _orig_init(self)
+    self.addheaders = [("User-agent", "sol-pi-swarm/2.0")]
+
+urllib.request.OpenerDirector.__init__ = _sol_pi_swarm_init
+PY
+
+cat > "$HOME/.local/bin/sol-pi-swarm" <<EOF
+#!/usr/bin/env bash
+export PYTHONPATH="$site_dir:$sol_pi_root/src/swarm\${PYTHONPATH:+:\$PYTHONPATH}"
+exec python3 -m sol_pi_swarm.cli "\$@"
+EOF
+chmod 755 "$HOME/.local/bin/sol-pi-swarm"
+'''
+
 [tasks.setup]
 description = "Bootstrap this machine from dotfiles"
 run = """
@@ -715,6 +791,10 @@ mise run install-herdr-integrations
 
 if ! mise run install-agy; then
   echo "WARN: agy install failed; continuing setup." >&2
+fi
+
+if ! mise run install-sol-pi-swarm; then
+  echo "WARN: sol-pi-swarm install failed; continuing setup." >&2
 fi
 
 if ! mise run install-fish; then

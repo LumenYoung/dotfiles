@@ -268,3 +268,13 @@ test("validates numeric catalog limits and prices without assuming GPT capabilit
   assert.equal(gemini.cost.output, 0);
   assert.equal(claude.maxTokens, 2048);
 });
+
+test("assigns reference OpenAI list prices on lumeny-openai so model-switch can pair strong and cheap models", async (t) => {
+  setEnvironment(t, { LUMENY_OPENAI_MODEL_IDS: "gpt-6.3-astra,gpt-6.1-sol,gpt-6-luna,gpt-future-unknown", PI_OFFLINE: "1" });
+  t.mock.method(globalThis, "fetch", async () => assert.fail("Network forbidden in offline pricing test"));
+  const models = new Map((await registeredProviders()).get("lumeny-openai").models.map((m) => [m.id, m]));
+  assert.ok(models.get("gpt-6-luna").cost.input > 0);
+  assert.ok(models.get("gpt-6-luna").cost.input < models.get("gpt-6.1-sol").cost.input);
+  assert.ok(models.get("gpt-6.1-sol").cost.input < models.get("gpt-6.3-astra").cost.input);
+  assert.deepEqual(models.get("gpt-future-unknown").cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});

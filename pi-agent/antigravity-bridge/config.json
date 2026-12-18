@@ -1,7 +1,3 @@
 {
-  "engine": "acp",
-  "handoff": "sync-strict",
-  "acp": {
-    "leanAgent": true
-  }
+  "engine": "acp"
 }
