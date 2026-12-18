@@ -8,6 +8,8 @@ import { AgyIntercomRuntime } from "../src/broker-runtime.mjs";
 import { saveAlias } from "../src/state.mjs";
 import { formatStatusLine, resolveSessionLabel } from "../src/statusline.mjs";
 import { hasUnsubmittedWakePrompt, isAgyVimModeEnabled } from "../src/wake.mjs";
+import { buildInboundInjectSteps } from "../src/hook-runner.mjs";
+import { LEGACY_WAKE_PROMPT, WAKE_PROMPT } from "../src/state.mjs";
 import { buildAgyResumeCommand, getHerdrResumeDir, recordAgyHerdrResume } from "../src/herdr-resume.mjs";
 import { evaluateScreenSafety, parseCliArgs, resolveAgyRestartCommand } from "../src/drain-restart.mjs";
 
@@ -261,7 +263,7 @@ test("wake helpers detect unsubmitted wake prompt in Vim mode without matching d
   const unsubmitted = [
     "Some earlier output",
     divider,
-    "> Check intercom inbox",
+    `> ${WAKE_PROMPT}`,
     "",
     divider,
     "-- INSERT --",
@@ -270,14 +272,14 @@ test("wake helpers detect unsubmitted wake prompt in Vim mode without matching d
 
   const userDraft = [
     divider,
-    "> my unfinished draft Check intercom inbox",
+    `> my unfinished draft ${WAKE_PROMPT}`,
     divider,
     "-- INSERT --",
   ].join("\n");
   assert.equal(hasUnsubmittedWakePrompt(userDraft), false);
 
   const onlyInHistory = [
-    "Check intercom inbox",
+    WAKE_PROMPT,
     divider,
     "> ",
     divider,
@@ -287,7 +289,7 @@ test("wake helpers detect unsubmitted wake prompt in Vim mode without matching d
 
   const withModal = [
     divider,
-    "> Check intercom inbox",
+    `> ${WAKE_PROMPT}`,
     divider,
     "esc Cancel · ↑/↓ Navigate",
   ].join("\n");
@@ -302,6 +304,41 @@ test("wake helpers detect unsubmitted wake prompt in Vim mode without matching d
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("buildInboundInjectSteps injects intercom messages as systemMessage (never userMessage) with inline user_markdown", () => {
+  const items = [
+    {
+      from: {
+        id: "a29c4eaa-0000-0000-0000-000000000000",
+        name: "jevision-5-agy",
+        cwd: "/home/yang/git/jevision",
+      },
+      message: {
+        id: "msg-1",
+        content: { text: "S30 verified cleanly" },
+      },
+    },
+  ];
+
+  const idleSteps = buildInboundInjectSteps(items, { invocationNum: 0, lastUserInput: WAKE_PROMPT });
+  assert.equal(idleSteps.length, 1);
+  assert.equal("userMessage" in idleSteps[0], false);
+  assert.ok(idleSteps[0].systemMessage.systemMessage.includes("automatically triggered by an incoming pi-intercom message"));
+  assert.ok(idleSteps[0].systemMessage.systemMessage.includes("[INTERCOM MESSAGE] From: jevision-5-agy"));
+  assert.ok(idleSteps[0].systemMessage.metadata.user_markdown.startsWith("[INTERCOM MESSAGE] From: jevision-5-agy"));
+
+  const legacySteps = buildInboundInjectSteps(items, { invocationNum: 0, lastUserInput: LEGACY_WAKE_PROMPT });
+  assert.equal(legacySteps.length, 1);
+  assert.ok(legacySteps[0].systemMessage.systemMessage.includes("automatically triggered by an incoming pi-intercom message"));
+
+  const normalTurnSteps = buildInboundInjectSteps(items, { invocationNum: 0, lastUserInput: "progress?" });
+  assert.equal(normalTurnSteps.length, 1);
+  assert.equal("userMessage" in normalTurnSteps[0], false);
+  assert.equal(normalTurnSteps[0].systemMessage.systemMessage.includes("automatically triggered"), false);
+  assert.equal(normalTurnSteps[0].systemMessage.systemMessage, normalTurnSteps[0].systemMessage.metadata.user_markdown);
+
+  assert.deepEqual(buildInboundInjectSteps([], { invocationNum: 0, lastUserInput: WAKE_PROMPT }), []);
 });
 
 test("buildAgyResumeCommand preserves --agent supervisor and strips one-shot/old resume flags", () => {

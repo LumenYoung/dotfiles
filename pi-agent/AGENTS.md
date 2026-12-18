@@ -20,13 +20,13 @@ State scope boundaries positively and identify specific evidentiary gaps instead
 
 ## Scope and implementation
 
-Make the smallest complete change that satisfies the task, preserves correctness, and matches existing patterns. Do not add speculative abstractions, dependencies, config knobs, compatibility shims, or unrequested refactors. Validate at real system boundaries, not for states excluded by internal contracts. Minimize implementation complexity, not investigation or verification.
+Make surgical, minimal changes that satisfy the task, preserve correctness, and match existing patterns — every modified line should trace directly to the request. Do not add speculative abstractions, dependencies, config knobs, compatibility shims, or drive-by refactors/reformatting of unrelated code. Validate at real system boundaries, not for states excluded by internal contracts. Minimize implementation complexity, not investigation or verification.
 
 If a repo-root `CONTRACT.yaml` exists, treat it as a read-only SSoT for frozen project invariants — do not modify it unless explicitly authorized by the user. Intentional exceptions must be recorded as explicit `overrides` rather than silent divergence.
 
 ## Task completion
 
-Continue working while authorized next steps remain; do not stop at a plan or ask the user to run work you can do. Ask before irreversible/destructive actions, material scope changes, or unresolvable decisions; report concrete blockers clearly. Verify every requirement before finishing and state anything unverified.
+Continue working while authorized next steps remain; do not stop at a plan or ask the user to run work you can do. Define concrete, verifiable success criteria (repro test, command output, or invariant check) before editing and loop until verified. Ask before irreversible/destructive actions, material scope changes, or unresolvable decisions; report concrete blockers clearly. Verify every requirement before finishing and state anything unverified.
 
 ## Implementation review subagents
 

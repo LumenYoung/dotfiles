@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { getIntercomDirPath } from "./protocol.mjs";
 
-export const WAKE_PROMPT = "Check intercom inbox";
+export const WAKE_PROMPT = ".";
+export const LEGACY_WAKE_PROMPT = "Check intercom inbox";
 const WRAPPER_COMMS = new Set(["node", "sh", "bash", "dash", "zsh", "fish", "env"]);
 
 export function getAgyRuntimeDir(env = process.env) {

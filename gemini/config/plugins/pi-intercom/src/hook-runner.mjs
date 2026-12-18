@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { sendIpcRequest, sendIpcWithRetry } from "./ipc.mjs";
 import { getLsConfig, syncConversationTitle } from "./conversation-title.mjs";
 import { recordAgyHerdrResume } from "./herdr-resume.mjs";
 import {
+  LEGACY_WAKE_PROMPT,
   WAKE_PROMPT,
   findAgyRootPid,
   formatInboundMessages,
@@ -69,6 +72,27 @@ async function syncAliasTitleIfNeeded(snapshot, conversationId, env = process.en
     csrfToken: lsConfig.csrfToken,
     timeoutMs: opts.timeoutMs ?? 800,
   }).catch(() => {});
+}
+
+export function buildInboundInjectSteps(items, { invocationNum = 0, lastUserInput = "" } = {}) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const formatted = formatInboundMessages(items);
+  const trimmed = typeof lastUserInput === "string" ? lastUserInput.trim() : "";
+  const isIdleWake = invocationNum === 0 && (trimmed === WAKE_PROMPT || trimmed === LEGACY_WAKE_PROMPT);
+  const prefix = isIdleWake
+    ? "This turn was automatically triggered by an incoming pi-intercom message while the session was idle. "
+      + "Handle the peer message(s) below directly and reply via the intercom tool if expected.\n\n"
+    : "";
+  // Inject as systemMessage (not userMessage) so AGY /compact summarizes peer
+  // messages instead of pinning them verbatim into `# User Requests`.
+  return [
+    {
+      systemMessage: {
+        systemMessage: `${prefix}${formatted}`,
+        metadata: { user_markdown: formatted },
+      },
+    },
+  ];
 }
 
 async function main() {
@@ -163,18 +187,12 @@ async function main() {
 
       // Drain any buffered inbound intercom messages and inject before the model call.
       const drained = await sendIpcRequest(socketPath, { op: "drain_inbox", ...meta });
-      if (Array.isArray(drained?.items) && drained.items.length > 0) {
-        if (payload.invocationNum === 0 && payload.lastUserInput?.trim() === WAKE_PROMPT) {
-          injectSteps.push({
-            systemMessage: {
-              systemMessage:
-                "This turn was automatically triggered by an incoming pi-intercom message while the session was idle. "
-                + "Handle the peer message(s) below directly and reply via the intercom tool if expected.",
-            },
-          });
-        }
-        injectSteps.push({ userMessage: formatInboundMessages(drained.items) });
-      }
+      injectSteps.push(
+        ...buildInboundInjectSteps(drained?.items, {
+          invocationNum: payload.invocationNum,
+          lastUserInput: payload.lastUserInput,
+        }),
+      );
     } catch {
       // Never block agy if the intercom MCP server is temporarily unreachable.
     }
@@ -231,6 +249,17 @@ async function main() {
   writeHookOutput({});
 }
 
-main().catch(() => {
-  writeHookOutput({});
-});
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+
+if (isDirectRun) {
+  main().catch(() => {
+    writeHookOutput({});
+  });
+}
