@@ -278,7 +278,7 @@ BreakTimer
 zsh/alias.zsh.zwc
 zsh/.p10k.zsh
 ranger/plugins/__pycache__
-zsh/.zcompdump
+zsh/.zcompdump*
 zsh/.zshrc.zwc
 zsh/device.zsh.zwc
 zsh/functions.zsh.zwc
@@ -292,7 +292,7 @@ install/eget.sh
 *sqlite-*
 kitty/Wallpapers/*.png
 fish/fishd.tmp.*
-/fish/fish_variables
+/fish/fish_variables*
 codex/log
 codex/sessions
 codex/history.jsonl
@@ -348,3 +348,16 @@ pi-agent/backups/
 /pi-agent/web-search-cache
 /pi-agent/missions/projects
 /pi-agent/.billion-context-pi-*
+/pi-agent/crashes.json
+/pi-agent/models-store.json
+/pi-agent/mcp-last-seen-version.json
+/pi-agent/mcp-onboarding.json
+/pi-agent/*/last-seen-version.json
+
+# Transient caches, backups, and host-generated symlinks
+__pycache__/
+*.py[cod]
+*.bak
+/fish/config.fish.backup-*
+/eget.sh
+systemd/user/plasma-workspace.target.wants
