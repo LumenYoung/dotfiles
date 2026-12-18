@@ -26,7 +26,7 @@ If a repo-root `CONTRACT.yaml` exists, treat it as a read-only SSoT for frozen p
 
 ## Task completion
 
-Continue working while authorized next steps remain; do not stop at a plan or ask the user to run work you can do. Define concrete, verifiable success criteria (repro test, command output, or invariant check) before editing and loop until verified. Ask before irreversible/destructive actions, material scope changes, or unresolvable decisions; report concrete blockers clearly. Verify every requirement before finishing and state anything unverified.
+Continue working while authorized next steps remain; do not stop at a plan or ask the user to run work you can do. Define concrete, verifiable success criteria before editing and loop until verified: for fast, deterministic CPU/unit bugs (Tier-1), reproduce the failure with a failing check before fixing; for heavy GPU, multi-node, or cluster/infra failures, diagnose from logs/receipts and cover the root cause with a targeted CPU/mock regression check without burning live GPU retries. Ask before irreversible/destructive actions, material scope changes, or unresolvable decisions; report concrete blockers clearly. Verify every requirement before finishing and state anything unverified.
 
 ## Implementation review subagents
 
