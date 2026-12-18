@@ -147,12 +147,15 @@ export function parseCliArgs(argv) {
     settleSec: 3,
     pollSec: 2,
     timeoutMin: 0, // 0 = wait until every snapshotted pane finishes (or Ctrl+C)
+    watch: null, // null = auto (live watch when stdout is a TTY)
   };
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") opts.help = true;
     else if (arg === "--dry-run" || arg === "-n") opts.dryRun = true;
+    else if (arg === "--watch") opts.watch = true;
+    else if (arg === "--no-watch") opts.watch = false;
     else if (arg === "--switch" && i + 1 < argv.length) opts.switchQuery = argv[++i];
     else if (arg.startsWith("--switch=")) opts.switchQuery = arg.slice("--switch=".length);
     else if (arg === "--only" && i + 1 < argv.length) {
@@ -195,6 +198,7 @@ function printHelp() {
       "  --settle <sec>       Consecutive idle seconds required before restart (default: 3)",
       "  --poll <sec>         Poll interval in seconds (default: 2)",
       "  --timeout <min>      Optional timeout in minutes (default: 0 = wait until all finish)",
+      "  --watch / --no-watch Force live watch screen on/off (default: on when stdout is a TTY)",
       "  -h, --help           Show this help",
       "",
     ].join("\n"),
@@ -265,6 +269,7 @@ async function snapshotTargets(opts, env) {
       state: "pending",
       detail: "queued",
       lastLoggedDetail: "",
+      waitStartedAt: Date.now(),
       idleSince: null,
       newFgPid: null,
     };
@@ -328,12 +333,104 @@ async function checkPaneReady(target, env) {
   return { ready: true, detail: "ready" };
 }
 
+export function formatDuration(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}h ${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+  }
+  return `${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+}
+
+export function formatWatchView({
+  targets,
+  startedAt,
+  now = Date.now(),
+  settleSec = 3,
+  recentEvents = [],
+  outcome = null,
+}) {
+  const remaining = targets.filter((t) => t.state === "pending" || t.state === "restarting");
+  const restarted = targets.filter((t) => t.state === "restarted").length;
+  const done = targets.filter((t) => t.state === "done").length;
+  const skipped = targets.filter((t) => t.state === "skipped").length;
+  const failed = targets.filter((t) => t.state === "failed").length;
+  const completed = targets.length - remaining.length;
+
+  const statusTag = outcome ? `finished (${outcome})` : "watching (Ctrl+C to stop)";
+  const lines = [
+    `agy-drain-restart | ${completed}/${targets.length} done (${restarted} restarted, ${done} exited, ${skipped} skipped, ${failed} failed) | ${remaining.length} remaining | elapsed ${formatDuration(now - startedAt)} | ${statusTag}`,
+    "",
+  ];
+
+  if (remaining.length > 0) {
+    lines.push(`Not completed (${remaining.length}):`);
+    const paneWidth = Math.max(12, ...remaining.map((t) => paneTag(t).length));
+    const waitWidth = 9;
+    const statusWidth = Math.max(18, ...remaining.map((t) => {
+      if (t.state === "restarting") return "restarting...".length;
+      if (t.idleSince) return `settling(${Math.min(settleSec, Math.floor((now - t.idleSince) / 1000))}/${settleSec}s)`.length;
+      return (t.detail || "queued").length;
+    }));
+    lines.push(
+      `  ${"PANE".padEnd(paneWidth)}  ${"WAITING".padEnd(waitWidth)}  ${"STATUS".padEnd(statusWidth)}  WHERE`,
+    );
+    lines.push(
+      `  ${"-".repeat(paneWidth)}  ${"-".repeat(waitWidth)}  ${"-".repeat(statusWidth)}  -----`,
+    );
+    for (const t of remaining) {
+      const waitText = formatDuration(now - (t.waitStartedAt ?? startedAt));
+      const detailText =
+        t.state === "restarting"
+          ? "restarting..."
+          : t.idleSince
+            ? `settling(${Math.min(settleSec, Math.floor((now - t.idleSince) / 1000))}/${settleSec}s)`
+            : t.detail || "queued";
+      lines.push(
+        `  ${paneTag(t).padEnd(paneWidth)}  ${waitText.padEnd(waitWidth)}  ${detailText.padEnd(statusWidth)}  ${t.where || "-"}`,
+      );
+    }
+  } else {
+    lines.push("Not completed (0): all snapshotted panes handled.");
+  }
+
+  if (failed > 0) {
+    lines.push("");
+    lines.push(`Failed (${failed}):`);
+    for (const t of targets.filter((item) => item.state === "failed")) {
+      lines.push(`  - ${paneTag(t)}: ${t.detail}${t.where ? ` (${t.where})` : ""}`);
+    }
+  }
+
+  if (recentEvents.length > 0) {
+    lines.push("");
+    lines.push("Recent events:");
+    for (const ev of recentEvents.slice(-8)) {
+      lines.push(`  ${ev}`);
+    }
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+let watchRenderer = null;
+const recentEvents = [];
+
 function logLine(msg) {
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, "0");
   const mm = String(now.getMinutes()).padStart(2, "0");
   const ss = String(now.getSeconds()).padStart(2, "0");
-  process.stdout.write(`[${hh}:${mm}:${ss}] ${msg}\n`);
+  const entry = `[${hh}:${mm}:${ss}] ${msg}`;
+  recentEvents.push(entry);
+  if (recentEvents.length > 40) recentEvents.shift();
+  if (watchRenderer) {
+    watchRenderer();
+  } else {
+    process.stdout.write(`${entry}\n`);
+  }
 }
 
 function paneTag(t) {
@@ -485,9 +582,32 @@ async function main() {
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
-  const deadline = opts.timeoutMin > 0 ? Date.now() + opts.timeoutMin * 60_000 : Infinity;
+  const startedAt = Date.now();
+  const deadline = opts.timeoutMin > 0 ? startedAt + opts.timeoutMin * 60_000 : Infinity;
   const settleMs = opts.settleSec * 1_000;
   const pendingCount = () => targets.filter((t) => t.state === "pending").length;
+  const useWatch = opts.watch !== null ? opts.watch : Boolean(process.stdout.isTTY);
+
+  const renderWatch = (outcome = null) => {
+    if (!useWatch) return;
+    process.stdout.write(
+      `\x1b[2J\x1b[H${formatWatchView({
+        targets,
+        startedAt,
+        now: Date.now(),
+        settleSec: opts.settleSec,
+        recentEvents,
+        outcome,
+      })}`,
+    );
+  };
+
+  let watchTimer = null;
+  if (useWatch) {
+    watchRenderer = () => renderWatch();
+    watchTimer = setInterval(() => renderWatch(), 1_000);
+    watchTimer.unref?.();
+  }
 
   logLine(`Snapshotted ${targets.length} agy panes (${pendingCount()} pending, settle=${opts.settleSec}s). Press Ctrl+C to cancel.`);
   for (const t of targets) {
@@ -495,50 +615,59 @@ async function main() {
       logLine(`[${paneTag(t)}] skipped (${t.detail})`);
     }
   }
+  renderWatch();
 
-  while (!stopRequested && pendingCount() > 0 && Date.now() < deadline) {
-    for (const target of targets) {
-      if (stopRequested) break;
-      if (target.state !== "pending") continue;
+  try {
+    while (!stopRequested && pendingCount() > 0 && Date.now() < deadline) {
+      for (const target of targets) {
+        if (stopRequested) break;
+        if (target.state !== "pending") continue;
 
-      const check = await checkPaneReady(target, env);
-      if (check.terminalDone) {
-        target.state = check.state;
-        target.detail = check.detail;
-        logLine(`[${paneTag(target)}] ${target.detail} (${pendingCount()} remaining)`);
-        continue;
-      }
-
-      if (!check.ready) {
-        target.idleSince = null;
-        target.detail = check.detail;
-        if (target.lastLoggedDetail !== check.detail) {
-          target.lastLoggedDetail = check.detail;
-          logLine(`[${paneTag(target)}] ${check.detail}`);
+        const check = await checkPaneReady(target, env);
+        if (check.terminalDone) {
+          target.state = check.state;
+          target.detail = check.detail;
+          logLine(`[${paneTag(target)}] ${target.detail} (${pendingCount()} remaining)`);
+          continue;
         }
-        continue;
+
+        if (!check.ready) {
+          target.idleSince = null;
+          target.detail = check.detail;
+          if (target.lastLoggedDetail !== check.detail) {
+            target.lastLoggedDetail = check.detail;
+            logLine(`[${paneTag(target)}] ${check.detail}`);
+          }
+          continue;
+        }
+
+        const now = Date.now();
+        if (!target.idleSince) {
+          target.idleSince = now;
+          target.detail = `settling(0/${opts.settleSec}s)`;
+          renderWatch();
+          continue;
+        }
+
+        if (now - target.idleSince < settleMs) {
+          renderWatch();
+          continue;
+        }
+
+        await restartPane(target, env);
+        if (target.state !== "pending") {
+          logLine(`Progress: ${targets.length - pendingCount()}/${targets.length} done (${pendingCount()} remaining)`);
+        }
       }
 
-      const now = Date.now();
-      if (!target.idleSince) {
-        target.idleSince = now;
-        target.detail = `settling(0/${opts.settleSec}s)`;
-        continue;
-      }
-
-      if (now - target.idleSince < settleMs) {
-        continue;
-      }
-
-      await restartPane(target, env);
-      if (target.state !== "pending") {
-        logLine(`Progress: ${targets.length - pendingCount()}/${targets.length} done (${pendingCount()} remaining)`);
+      if (!stopRequested && pendingCount() > 0) {
+        renderWatch();
+        await sleep(opts.pollSec * 1_000);
       }
     }
-
-    if (!stopRequested && pendingCount() > 0) {
-      await sleep(opts.pollSec * 1_000);
-    }
+  } finally {
+    if (watchTimer) clearInterval(watchTimer);
+    watchRenderer = null;
   }
 
   const outcome = stopRequested ? "cancelled" : pendingCount() > 0 ? "timeout" : "all_done";
@@ -546,7 +675,11 @@ async function main() {
   const done = targets.filter((t) => t.state === "done").length;
   const skipped = targets.filter((t) => t.state === "skipped").length;
   const failed = targets.filter((t) => t.state === "failed").length;
-  logLine(`Finished (${outcome}): ${restarted} restarted, ${done} already done, ${skipped} skipped, ${failed} failed, ${pendingCount()} pending.`);
+  if (useWatch) {
+    renderWatch(outcome);
+  } else {
+    logLine(`Finished (${outcome}): ${restarted} restarted, ${done} already done, ${skipped} skipped, ${failed} failed, ${pendingCount()} pending.`);
+  }
   if (failed > 0 || pendingCount() > 0) {
     process.exitCode = 1;
   }

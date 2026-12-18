@@ -11,7 +11,13 @@ import { hasUnsubmittedWakePrompt, isAgyVimModeEnabled } from "../src/wake.mjs";
 import { buildInboundInjectSteps } from "../src/hook-runner.mjs";
 import { LEGACY_WAKE_PROMPT, WAKE_PROMPT } from "../src/state.mjs";
 import { buildAgyResumeCommand, getHerdrResumeDir, recordAgyHerdrResume } from "../src/herdr-resume.mjs";
-import { evaluateScreenSafety, parseCliArgs, resolveAgyRestartCommand } from "../src/drain-restart.mjs";
+import {
+  evaluateScreenSafety,
+  formatDuration,
+  formatWatchView,
+  parseCliArgs,
+  resolveAgyRestartCommand,
+} from "../src/drain-restart.mjs";
 
 function makeTempIntercomEnv(extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-intercom-test-"));
@@ -433,14 +439,44 @@ test("drain-restart screen safety and command resolution handle drafts, modals, 
     assert.equal(bare.command, "agy --agent supervisor");
     assert.equal(bare.source, "live_argv_no_cid");
 
-    const parsed = parseCliArgs(["--switch", "backup", "--only=t5r,t66", "--exclude", "t84", "--settle", "5", "--dry-run"]);
+    const parsed = parseCliArgs(["--switch", "backup", "--only=t5r,t66", "--exclude", "t84", "--settle", "5", "--dry-run", "--no-watch"]);
     assert.equal(parsed.switchQuery, "backup");
     assert.equal(parsed.dryRun, true);
     assert.equal(parsed.settleSec, 5);
     assert.equal(parsed.timeoutMin, 0);
-    assert.deepEqual([...parsed.only], ["t5r", "t66"]);
+    assert.equal(parsed.watch, false);
+    assert.deepEqual([...parsed.only], ["t5r,t66".split(",")[0], "t66"]);
     assert.deepEqual([...parsed.exclude], ["t84"]);
+    assert.equal(parseCliArgs(["--watch"]).watch, true);
+    assert.equal(parseCliArgs([]).watch, null);
   } finally {
     cleanup();
   }
+});
+
+test("drain-restart watch view lists not-completed panes with elapsed wait times and recent events", () => {
+  assert.equal(formatDuration(0), "00m 00s");
+  assert.equal(formatDuration(125_000), "02m 05s");
+  assert.equal(formatDuration(3_723_000), "1h 02m 03s");
+
+  const t0 = 1_000_000;
+  const now = t0 + 185_000; // 03m 05s
+  const view = formatWatchView({
+    startedAt: t0,
+    now,
+    settleSec: 3,
+    targets: [
+      { addr: "t1", alias: "sup", state: "restarted", detail: "restarted(pid=2)", where: "space1/tab1", waitStartedAt: t0 },
+      { addr: "t2", alias: "cron-worker", state: "pending", detail: "waiting(intercom_thinking)", where: "space1/tab2", waitStartedAt: t0, idleSince: null },
+      { addr: "t3", alias: null, state: "pending", detail: "settling(0/3s)", where: "space2/tab1", waitStartedAt: t0 + 60_000, idleSince: now - 2_000 },
+    ],
+    recentEvents: ["[18:00:01] [t1 (sup)] OK -> new agy pid=2"],
+  });
+
+  assert.match(view, /1\/3 done \(1 restarted, 0 exited, 0 skipped, 0 failed\) \| 2 remaining \| elapsed 03m 05s/);
+  assert.match(view, /Not completed \(2\):/);
+  assert.match(view, /t2 \(cron-worker\)\s+03m 05s\s+waiting\(intercom_thinking\)\s+space1\/tab2/);
+  assert.match(view, /t3\s+02m 05s\s+settling\(2\/3s\)\s+space2\/tab1/);
+  assert.doesNotMatch(view, /Not completed[\s\S]*t1 \(sup\)[\s\S]*Recent events/);
+  assert.match(view, /Recent events:\n  \[18:00:01\] \[t1 \(sup\)\] OK -> new agy pid=2/);
 });
