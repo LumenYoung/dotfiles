@@ -36,7 +36,6 @@
     "git:github.com/LumenYoung/pi-vim",
     "./vendor/SoL-Pi",
     "git:github.com/carderne/pi-nvim",
-    "./vendor/SoL-Pi/src/model-switch/pi",
     "npm:@estebanforge/pi-antigravity-bridge"
   ],
   "piVim": {

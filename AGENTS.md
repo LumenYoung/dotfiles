@@ -99,7 +99,7 @@ relocation outside skill roots.
 - Gemini: `~/.gemini` → `dotfiles/gemini` (superpowers symlinked)
 - OpenCode: `~/.config/opencode` → `dotfiles/opencode` (superpowers symlinked)
 - Pi: `~/.pi/agent` → `dotfiles/pi-agent`
-  - Vendored SoL-Pi submodule: `pi-agent/vendor/SoL-Pi` (initialized via `mise run ensure-submodules`; exposes v1 `./vendor/SoL-Pi`, v2 Model Switch `./vendor/SoL-Pi/src/model-switch/pi`, and Swarm CLI via `mise run install-sol-pi-swarm` into `~/.local/bin/sol-pi-swarm` with host-local `~/.config/sol-pi-swarm/` keys/config)
+  - Vendored SoL-Pi submodule: `pi-agent/vendor/SoL-Pi` (initialized via `mise run ensure-submodules`; exposes v1 `./vendor/SoL-Pi`, v2 Model Switch via `pi-agent/extensions/sol-pi-model-switch.ts` with `/ms` toggle and automatic suppression in Supervisor sessions, and Swarm CLI via `mise run install-sol-pi-swarm` into `~/.local/bin/sol-pi-swarm` with host-local `~/.config/sol-pi-swarm/` keys/config)
 - Project-local skills: `dotfiles/.agents/skills`
 - Governed global skills source: `dotfiles/skills/global`
 - Vendored upstream skill/package source: `dotfiles/skills/vendor`
