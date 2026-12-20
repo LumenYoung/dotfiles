@@ -9,6 +9,12 @@ return {
   -- == Examples of Adding Plugins ==
 
   {
+    "nvim-neo-tree/neo-tree.nvim",
+    -- Neo-tree's modified markers rely on BufModifiedSet, removed in Neovim 0.13.
+    opts = { enable_modified_markers = vim.fn.exists "##BufModifiedSet" == 1 },
+  },
+
+  {
     "akinsho/toggleterm.nvim",
     opts = {
       open_mapping = [[<c-\>]],

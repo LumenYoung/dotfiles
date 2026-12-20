@@ -78,6 +78,10 @@ return {
     -- vim options can be configured here
     options = {
       opt = { -- vim.opt.<key>
+        -- Neovim 0.13 returns a map for diffopt; AstroNvim 6.0 appends list entries to it.
+        diffopt = vim.fn.has "nvim-0.13" == 1
+            and "internal,filler,closeoff,indent-heuristic,inline:char,algorithm:histogram,linematch:60"
+          or nil,
         relativenumber = true, -- sets vim.opt.relativenumber
         number = true, -- sets vim.opt.number
         spell = false, -- sets vim.opt.spell
