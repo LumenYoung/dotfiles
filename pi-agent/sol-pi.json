@@ -1,7 +1,7 @@
 {
   "version": 1,
   "actionFusion": true,
-  "observationPack": true,
+  "observationPack": false,
   "evidencePreservingReducer": true,
   "evidencePreservingReducerProvider": "openai",
   "evidencePreservingReducerModel": "gpt-6-luna",
