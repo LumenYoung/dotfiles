@@ -7,7 +7,12 @@ import { syncConversationTitle } from "../src/conversation-title.mjs";
 import { AgyIntercomRuntime } from "../src/broker-runtime.mjs";
 import { saveAlias } from "../src/state.mjs";
 import { formatStatusLine, resolveSessionLabel } from "../src/statusline.mjs";
-import { hasUnsubmittedWakePrompt, isAgyVimModeEnabled } from "../src/wake.mjs";
+import {
+  evaluateWakeScreenSafety,
+  hasUnsubmittedWakePrompt,
+  isAgyVimModeEnabled,
+  triggerHerdrIdleWake,
+} from "../src/wake.mjs";
 import { buildInboundInjectSteps } from "../src/hook-runner.mjs";
 import { LEGACY_WAKE_PROMPT, WAKE_PROMPT } from "../src/state.mjs";
 import { buildAgyResumeCommand, getHerdrResumeDir, recordAgyHerdrResume } from "../src/herdr-resume.mjs";
@@ -479,4 +484,135 @@ test("drain-restart watch view lists not-completed panes with elapsed wait times
   assert.match(view, /t3\s+02m 05s\s+settling\(2\/3s\)\s+space2\/tab1/);
   assert.doesNotMatch(view, /Not completed[\s\S]*t1 \(sup\)[\s\S]*Recent events/);
   assert.match(view, /Recent events:\n  \[18:00:01\] \[t1 \(sup\)\] OK -> new agy pid=2/);
+});
+
+test("triggerHerdrIdleWake blocks when a user draft is present and never appends wake prompt", async () => {
+  const divider = "─".repeat(40);
+  const draftScreen = ["Previous reply", divider, "> 是不是应该让", divider, "auto · Gemini 4 Neon"].join("\n");
+  const idleScreen = ["Previous reply", divider, "> Auto mode: edits & safe commands (shift+tab to cycle)", divider, "-- INSERT --"].join("\n");
+  const unsubmittedDotScreen = ["Previous reply", divider, `> ${WAKE_PROMPT}`, divider, "-- INSERT --"].join("\n");
+
+  assert.deepEqual(evaluateWakeScreenSafety(draftScreen), { safe: false, reason: "user_draft_present" });
+  assert.deepEqual(evaluateWakeScreenSafety(idleScreen), { safe: true, reason: "idle_empty_prompt" });
+  assert.deepEqual(evaluateWakeScreenSafety(unsubmittedDotScreen), { safe: false, reason: "unsubmitted_wake_prompt" });
+
+  const probeImpl = async () => ({
+    ok: true,
+    terminalId: "t99",
+    hcEnv: {},
+    state: "live",
+    terminalStatus: "idle",
+    app: "antigravity",
+  });
+
+  // 1. User draft present: must refuse to call `hc send`.
+  const draftCalls = [];
+  const draftRes = await triggerHerdrIdleWake(
+    { AGY_INTERCOM_IDLE_WAKE: "herdr" },
+    {
+      probeImpl,
+      runHcImpl: async (args) => {
+        draftCalls.push(args);
+        if (args[0] === "read") return { ok: true, code: 0, stdout: draftScreen, stderr: "" };
+        throw new Error(`Unexpected hc call while user draft present: ${args.join(" ")}`);
+      },
+    },
+  );
+  assert.deepEqual(draftRes, { triggered: false, retryable: true, reason: "user_draft_present" });
+  assert.equal(draftCalls.length, 1);
+  assert.equal(draftCalls[0][0], "read");
+
+  // 2. Empty placeholder prompt: allowed to send WAKE_PROMPT.
+  const okCalls = [];
+  const okRes = await triggerHerdrIdleWake(
+    { AGY_INTERCOM_IDLE_WAKE: "herdr" },
+    {
+      probeImpl,
+      runHcImpl: async (args) => {
+        okCalls.push(args);
+        if (args[0] === "read") return { ok: true, code: 0, stdout: idleScreen, stderr: "" };
+        if (args[0] === "send") return { ok: true, code: 0, stdout: JSON.stringify({ started: true }), stderr: "" };
+        throw new Error(`Unexpected hc call: ${args.join(" ")}`);
+      },
+    },
+  );
+  assert.equal(okRes.triggered, true);
+  assert.equal(okCalls[1][0], "send");
+  assert.equal(okCalls[1].at(-1), WAKE_PROMPT);
+
+  // 3. Existing unsubmitted WAKE_PROMPT in Vim mode: submits via ctrl+s without sending a second `.`.
+  const { dir, env, cleanup } = makeTempIntercomEnv();
+  try {
+    fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({ editorMode: "vim" }));
+    const vimCalls = [];
+    let readCount = 0;
+    const vimRes = await triggerHerdrIdleWake(
+      { ...env, ANTIGRAVITY_APP_DATA_DIR: dir, AGY_INTERCOM_IDLE_WAKE: "herdr" },
+      {
+        probeImpl,
+        runHcImpl: async (args) => {
+          vimCalls.push(args);
+          if (args[0] === "read") {
+            readCount += 1;
+            return { ok: true, code: 0, stdout: readCount === 1 ? unsubmittedDotScreen : idleScreen, stderr: "" };
+          }
+          if (args[0] === "keys") return { ok: true, code: 0, stdout: "", stderr: "" };
+          throw new Error(`Must not call hc send when WAKE_PROMPT is already in box: ${args.join(" ")}`);
+        },
+      },
+    );
+    assert.equal(vimRes.triggered, true);
+    assert.equal(vimRes.submittedVia, "ctrl+s");
+    assert.ok(!vimCalls.some((c) => c[0] === "send"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("AgyIntercomRuntime honors noWake, coalesces sends, and lets asks preempt send delay", async () => {
+  const { env, cleanup } = makeTempIntercomEnv();
+  const wakeCalls = [];
+  const rt = new AgyIntercomRuntime(env, {
+    enablePresencePoll: false,
+    readMainCid: () => null,
+    askWakeDelayMs: 25,
+    sendWakeDelayMs: 120,
+    triggerWakeImpl: async () => {
+      wakeCalls.push(Date.now());
+      return { triggered: true, retryable: false, terminalStatus: "idle" };
+    },
+  });
+  rt.client.sendMessageReceipt = () => {};
+  const from = { id: "peer-1", name: "jevision-2", cwd: "/tmp" };
+
+  try {
+    // 1. noWake: true buffers silently and never triggers a wake.
+    rt.handleIncomingMessage(from, { id: "m1", noWake: true, content: { text: "FYI" } });
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(wakeCalls.length, 0);
+    assert.equal(rt.inbox.length, 1);
+
+    // 2. Two rapid sends coalesce into a single wake after sendWakeDelayMs.
+    const tSend = Date.now();
+    rt.handleIncomingMessage(from, { id: "m2", content: { text: "status 1" } });
+    await new Promise((r) => setTimeout(r, 30));
+    rt.handleIncomingMessage(from, { id: "m3", content: { text: "status 2" } });
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(wakeCalls.length, 1);
+    assert.ok(wakeCalls[0] - tSend >= 100, `expected coalesced delay >=100ms, got ${wakeCalls[0] - tSend}ms`);
+    assert.equal(rt.drainInbox().length, 3);
+
+    // 3. An urgent ask preempts an already-armed slower send wake timer.
+    wakeCalls.length = 0;
+    const tPreempt = Date.now();
+    rt.handleIncomingMessage(from, { id: "m4", content: { text: "normal send" } });
+    await new Promise((r) => setTimeout(r, 10));
+    rt.handleIncomingMessage(from, { id: "m5", expectsReply: true, content: { text: "urgent ask" } });
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(wakeCalls.length, 1);
+    assert.ok(wakeCalls[0] - tPreempt < 95, `expected ask to preempt send delay, got ${wakeCalls[0] - tPreempt}ms`);
+  } finally {
+    await rt.shutdown();
+    cleanup();
+  }
 });

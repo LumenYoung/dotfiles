@@ -11,12 +11,11 @@ import {
 } from "./herdr-resume.mjs";
 import { sendIpcRequest } from "./ipc.mjs";
 import { getIpcSocketPath, getSavedAlias, readMainConversationId } from "./state.mjs";
+import { evaluateScreenSafety, extractPromptBoxText } from "./wake.mjs";
+
+export { evaluateScreenSafety, extractPromptBoxText };
 
 const SAFE_IDLE_STATES = new Set([null, undefined, "idle", "done", "error"]);
-const TUI_MODAL_RE = /\b(?:esc\s+(?:Cancel|back|close)|enter\s+(?:View|Select|Confirm))\b|↑\/↓\s+(?:Navigate|scroll)/i;
-const PROMPT_DIVIDER_RE = /^\s*─{10,}\s*$/;
-const EMPTY_PROMPT_PLACEHOLDER_RE =
-  /^(?:(?:Auto mode|Plan mode|Accept edits|Default mode):|(?:Ask anything|Type (?:a|your) message|Send a message|Enter a prompt)\b|.*\(shift\+tab to cycle\)\s*$)/i;
 
 function getHcEnv(env = process.env, { stripTerminalId = false } = {}) {
   const next = { ...env };
@@ -50,41 +49,6 @@ function runCommand(bin, args, env, timeoutMs = 10_000) {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-export function extractPromptBoxText(screenText) {
-  if (typeof screenText !== "string" || !screenText) return null;
-  const lines = screenText.split(/\r?\n/);
-  const dividerIndices = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (PROMPT_DIVIDER_RE.test(lines[i])) dividerIndices.push(i);
-  }
-  if (dividerIndices.length < 2) return null;
-  const start = dividerIndices[dividerIndices.length - 2] + 1;
-  const end = dividerIndices[dividerIndices.length - 1];
-  const promptLines = lines.slice(start, end);
-  if (promptLines.length === 0) return null;
-  return promptLines
-    .map((line, idx) => (idx === 0 ? line.replace(/^\s*[>›❯]\s*/, "") : line))
-    .join("\n")
-    .trim();
-}
-
-export function evaluateScreenSafety(screenText) {
-  if (typeof screenText !== "string" || !screenText) {
-    return { safe: false, reason: "empty_screen" };
-  }
-  if (TUI_MODAL_RE.test(screenText)) {
-    return { safe: false, reason: "tui_modal_open" };
-  }
-  const promptText = extractPromptBoxText(screenText);
-  if (promptText === null) {
-    return { safe: false, reason: "prompt_not_visible" };
-  }
-  if (promptText.length > 0 && !EMPTY_PROMPT_PLACEHOLDER_RE.test(promptText)) {
-    return { safe: false, reason: "user_draft_present" };
-  }
-  return { safe: true, reason: "idle_empty_prompt" };
 }
 
 export function resolveAgyRestartCommand({

@@ -22,14 +22,33 @@ import { probeHerdrTerminal, triggerHerdrIdleWake } from "./wake.mjs";
 import { getLsConfig, syncConversationTitle } from "./conversation-title.mjs";
 import { recordAgyHerdrResume } from "./herdr-resume.mjs";
 
+const DEFAULT_ASK_WAKE_DELAY_MS = 300;
+const DEFAULT_SEND_WAKE_DELAY_MS = 4_000;
+
+function parseWakeDelayMs(raw, fallback) {
+  if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
 export class AgyIntercomRuntime {
   constructor(
     env = process.env,
-    { fetchImpl = globalThis.fetch, enablePresencePoll = true, readMainCid = readMainConversationId } = {},
+    {
+      fetchImpl = globalThis.fetch,
+      enablePresencePoll = true,
+      readMainCid = readMainConversationId,
+      triggerWakeImpl = triggerHerdrIdleWake,
+      askWakeDelayMs = DEFAULT_ASK_WAKE_DELAY_MS,
+      sendWakeDelayMs = parseWakeDelayMs(env?.AGY_INTERCOM_WAKE_DELAY_MS, DEFAULT_SEND_WAKE_DELAY_MS),
+    } = {},
   ) {
     this.env = env;
     this.fetchImpl = fetchImpl;
     this.readMainCid = readMainCid;
+    this.triggerWakeImpl = triggerWakeImpl;
+    this.askWakeDelayMs = askWakeDelayMs;
+    this.sendWakeDelayMs = sendWakeDelayMs;
     this.agyPid = findAgyRootPid();
     this.client = new IntercomBrokerClient();
     this.sessionId = randomUUID();
@@ -51,6 +70,7 @@ export class AgyIntercomRuntime {
     this.askWaiters = new Map(); // sentMessageId -> { resolve, reject, timer }
     this.inboxWaiters = new Set(); // { resolve, timer }
     this.wakeTimer = null;
+    this.wakeDueAt = null;
     this.staleThinkingTimer = null;
     this.presencePollTimer = null;
     this.wakeAttempts = 0;
@@ -284,7 +304,7 @@ export class AgyIntercomRuntime {
       this.client.sendMessageReceipt({ messageId: message.id, status: "queued", timestamp: Date.now() });
       if (wantsWake) {
         this.wakeAttempts = 0;
-        this.scheduleIdleWake(300);
+        this.scheduleIdleWake();
       }
     } else if (wantsWake) {
       // If a prior turn aborted without firing Stop, self-heal stale "thinking"
@@ -308,18 +328,44 @@ export class AgyIntercomRuntime {
     return this.inbox.some((item) => item.wantsWake);
   }
 
-  scheduleIdleWake(delayMs = 300) {
-    if (this.wakeTimer) return;
+  hasUrgentAskPendingInbox() {
+    return this.inbox.some((item) => Boolean(item.message?.expectsReply));
+  }
+
+  getWakeDelayMs() {
+    return this.hasUrgentAskPendingInbox() ? this.askWakeDelayMs : this.sendWakeDelayMs;
+  }
+
+  clearWakeTimer() {
+    if (this.wakeTimer) {
+      clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
+    this.wakeDueAt = null;
+  }
+
+  scheduleIdleWake(delayMs = this.getWakeDelayMs()) {
+    const targetAt = Date.now() + delayMs;
+    if (this.wakeTimer) {
+      // Preempt a slower coalescing timer when an urgent ask arrives.
+      if (this.wakeDueAt !== null && targetAt < this.wakeDueAt) {
+        this.clearWakeTimer();
+      } else {
+        return;
+      }
+    }
+    this.wakeDueAt = targetAt;
     this.wakeTimer = setTimeout(async () => {
       this.wakeTimer = null;
+      this.wakeDueAt = null;
       if (this.stopped || this.status !== "idle" || !this.hasWakePendingInbox()) return;
-      const result = await triggerHerdrIdleWake(this.env, { trustRuntimeIdle: true });
+      const result = await this.triggerWakeImpl(this.env, { trustRuntimeIdle: true });
       this.lastWake = { ...result, at: Date.now() };
       if (!result.triggered && result.retryable) {
         this.wakeAttempts += 1;
         // Fast backoff at first (2s, 4s, 6s, 10s), then steady 30s poll while
         // the session remains idle with wake-pending mail (e.g. until a TUI
-        // modal like /skills or a permission prompt is dismissed).
+        // modal like /skills or a user draft is cleared).
         const backoffMs = this.wakeAttempts <= 4
           ? Math.min(2_000 * this.wakeAttempts, 10_000)
           : 30_000;
@@ -435,7 +481,7 @@ export class AgyIntercomRuntime {
       }
       if (this.hasWakePendingInbox()) {
         this.wakeAttempts = 0;
-        this.scheduleIdleWake(300);
+        this.scheduleIdleWake();
       }
     }
   }
@@ -444,6 +490,7 @@ export class AgyIntercomRuntime {
     if (this.inbox.length === 0) return [];
     if (onlyIfWakePending && !this.hasWakePendingInbox()) return [];
     const items = this.inbox.splice(0, this.inbox.length);
+    this.clearWakeTimer();
     this.wakeAttempts = 0;
     const now = Date.now();
     for (const item of items) {
@@ -489,7 +536,7 @@ export class AgyIntercomRuntime {
 
   async shutdown() {
     this.stopped = true;
-    if (this.wakeTimer) clearTimeout(this.wakeTimer);
+    this.clearWakeTimer();
     if (this.staleThinkingTimer) clearTimeout(this.staleThinkingTimer);
     if (this.presencePollTimer) clearInterval(this.presencePollTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);

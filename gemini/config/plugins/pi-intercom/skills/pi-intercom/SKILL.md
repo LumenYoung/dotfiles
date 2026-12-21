@@ -22,4 +22,5 @@ Use the `intercom` tool exposed by the `pi-intercom` MCP server to coordinate wi
 
 - Re-run `list` before reusing an old session ID; prefer the short ID in parentheses if two sessions share a name.
 - Never message yourself.
+- **Minimize idle wakes**: Pass `noWake: true` on `send` for FYI/status updates, ACKs, intermediate CCs (e.g. "submitted to reviewer"), or minor corrections — especially when copying a Supervisor. Only wake an idle peer for blocking escalations, needed decisions/dispatches, or final consolidated verdicts, and batch related review findings into one message rather than multiple rapid sends.
 - Keep messages concise and self-contained; include file paths and structured `attachments` when sharing code snippets or context.

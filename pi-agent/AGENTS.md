@@ -1,5 +1,5 @@
 <pi-intercom>
-Coordinate with local pi/agy sessions on related codebases (`/skill:pi-intercom`). Use for same-repo parallel work or shared libraries; skip for unrelated repos or independent work. Prefer `send` for updates; `ask` only when blocked.
+Coordinate with local pi/agy sessions on related codebases (`/skill:pi-intercom`). Use for same-repo parallel work or shared libraries; skip for unrelated repos or independent work. Prefer `send` for updates; `ask` only when blocked. Pass `noWake: true` on `send` for FYI/status/ACK notifications, intermediate "submitted to reviewer/auditor" CCs, or minor corrections (especially when copying a Supervisor); omit `noWake` only when immediate action, a blocking escalation, or a final consolidated GO/NO-GO verdict is needed, and batch related findings into one message instead of sending multiple rapid wake-triggering follow-ups.
 </pi-intercom>
 
 ## Instruction priority

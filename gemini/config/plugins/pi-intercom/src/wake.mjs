@@ -7,6 +7,8 @@ import { WAKE_PROMPT } from "./state.mjs";
 const SAFE_WAKE_STATES = new Set([null, "idle", "done", "error"]);
 const TUI_MODAL_RE = /\b(?:esc\s+(?:Cancel|back|close)|enter\s+(?:View|Select|Confirm))\b|↑\/↓\s+(?:Navigate|scroll)/i;
 const PROMPT_DIVIDER_RE = /^\s*─{10,}\s*$/;
+const EMPTY_PROMPT_PLACEHOLDER_RE =
+  /^(?:(?:Auto mode|Plan mode|Accept edits|Default mode):|(?:Ask anything|Type (?:a|your) message|Send a message|Enter a prompt)\b|.*\(shift\+tab to cycle\)\s*$)/i;
 
 export function isAgyVimModeEnabled(env = process.env) {
   const appDataDir = env.ANTIGRAVITY_APP_DATA_DIR?.trim() || path.join(os.homedir(), ".gemini", "antigravity-cli");
@@ -19,29 +21,68 @@ export function isAgyVimModeEnabled(env = process.env) {
   }
 }
 
+export function extractPromptBoxText(screenText) {
+  if (typeof screenText !== "string" || !screenText) return null;
+  const lines = screenText.split(/\r?\n/);
+  const dividerIndices = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (PROMPT_DIVIDER_RE.test(lines[i])) dividerIndices.push(i);
+  }
+  if (dividerIndices.length < 2) return null;
+  const start = dividerIndices[dividerIndices.length - 2] + 1;
+  const end = dividerIndices[dividerIndices.length - 1];
+  const promptLines = lines.slice(start, end);
+  if (promptLines.length === 0) return null;
+  return promptLines
+    .map((line, idx) => (idx === 0 ? line.replace(/^\s*[>›❯]\s*/, "") : line))
+    .join("\n")
+    .trim();
+}
+
+export function evaluateScreenSafety(screenText) {
+  if (typeof screenText !== "string" || !screenText) {
+    return { safe: false, reason: "empty_screen" };
+  }
+  if (TUI_MODAL_RE.test(screenText)) {
+    return { safe: false, reason: "tui_modal_open" };
+  }
+  const promptText = extractPromptBoxText(screenText);
+  if (promptText === null) {
+    return { safe: false, reason: "prompt_not_visible" };
+  }
+  if (promptText.length > 0 && !EMPTY_PROMPT_PLACEHOLDER_RE.test(promptText)) {
+    return { safe: false, reason: "user_draft_present" };
+  }
+  return { safe: true, reason: "idle_empty_prompt" };
+}
+
+export function evaluateWakeScreenSafety(screenText, wakePrompt = WAKE_PROMPT) {
+  if (typeof screenText !== "string" || !screenText) {
+    return { safe: false, reason: "empty_screen" };
+  }
+  if (TUI_MODAL_RE.test(screenText)) {
+    return { safe: false, reason: "tui_modal_open" };
+  }
+  const promptText = extractPromptBoxText(screenText);
+  if (promptText === null) {
+    return { safe: false, reason: "prompt_not_visible" };
+  }
+  if (promptText === wakePrompt) {
+    return { safe: false, reason: "unsubmitted_wake_prompt" };
+  }
+  if (promptText.length > 0 && !EMPTY_PROMPT_PLACEHOLDER_RE.test(promptText)) {
+    return { safe: false, reason: "user_draft_present" };
+  }
+  return { safe: true, reason: "idle_empty_prompt" };
+}
+
 /**
  * Inspect the bottom terminal lines rendered by `agy` and check whether the
  * active prompt box (between the last two horizontal dividers) contains ONLY
  * an unsubmitted WAKE_PROMPT — never a modal and never a user's own draft.
  */
 export function hasUnsubmittedWakePrompt(screenText, wakePrompt = WAKE_PROMPT) {
-  if (typeof screenText !== "string" || !screenText) return false;
-  if (TUI_MODAL_RE.test(screenText)) return false;
-  const lines = screenText.split(/\r?\n/);
-  const dividerIndices = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (PROMPT_DIVIDER_RE.test(lines[i])) dividerIndices.push(i);
-  }
-  if (dividerIndices.length < 2) return false;
-  const start = dividerIndices[dividerIndices.length - 2] + 1;
-  const end = dividerIndices[dividerIndices.length - 1];
-  const promptLines = lines.slice(start, end);
-  if (promptLines.length === 0) return false;
-  const promptText = promptLines
-    .map((line, idx) => (idx === 0 ? line.replace(/^\s*[>›❯]\s*/, "") : line))
-    .join("\n")
-    .trim();
-  return promptText === wakePrompt;
+  return evaluateWakeScreenSafety(screenText, wakePrompt).reason === "unsubmitted_wake_prompt";
 }
 
 function runHc(args, env, timeout) {
@@ -110,10 +151,21 @@ export async function probeHerdrTerminal(env = process.env) {
   }
 }
 
-async function isTuiModalOpen(terminalId, hcEnv) {
-  const readRes = await runHc(["read", terminalId, "--lines", "6"], hcEnv, 3_000);
-  if (!readRes.ok || !readRes.stdout) return false;
-  return TUI_MODAL_RE.test(readRes.stdout);
+async function trySubmitUnsubmittedWakePrompt(terminalId, hcEnv, termStatus, output, runHcImpl) {
+  const keyRes = await runHcImpl(["keys", terminalId, "ctrl+s"], hcEnv, 5_000);
+  if (!keyRes.ok) return null;
+  await new Promise((r) => setTimeout(r, 400));
+  const readAfter = await runHcImpl(["read", terminalId, "--lines", "12"], hcEnv, 3_000);
+  if (readAfter.ok && !hasUnsubmittedWakePrompt(readAfter.stdout)) {
+    return {
+      triggered: true,
+      retryable: false,
+      terminalStatus: termStatus ?? "silent",
+      output,
+      submittedVia: "ctrl+s",
+    };
+  }
+  return null;
 }
 
 /**
@@ -128,18 +180,21 @@ async function isTuiModalOpen(terminalId, hcEnv) {
  *     the prompt is idle (confirmed by our Stop hook setting runtime status
  *     to `idle`).
  *   - While an interactive TUI overlay (e.g. `/skills`, `/models`, `/tasks`)
- *     is open, Herdr status stays `idle` and `hc send` returns exit 0 with
- *     `{"started": false}` while the overlay swallows the keystrokes. We both
- *     pre-check the bottom screen lines for overlay footers and verify
- *     `started !== false` from `hc send --json`.
+ *     is open, or while the user has an unsent draft in the prompt box, we
+ *     must NOT send WAKE_PROMPT (otherwise `.` would be appended to the user's
+ *     unfinished text and submitted). We inspect the last 12 lines with
+ *     `evaluateWakeScreenSafety` before typing anything.
  */
-export async function triggerHerdrIdleWake(env = process.env, { trustRuntimeIdle = false } = {}) {
+export async function triggerHerdrIdleWake(
+  env = process.env,
+  { trustRuntimeIdle = false, probeImpl = probeHerdrTerminal, runHcImpl = runHc } = {},
+) {
   const mode = (env.AGY_INTERCOM_IDLE_WAKE ?? "herdr").trim().toLowerCase();
   if (mode === "off" || mode === "false" || mode === "0") {
     return { triggered: false, retryable: false, reason: "disabled" };
   }
 
-  const probe = await probeHerdrTerminal(env);
+  const probe = await probeImpl(env);
   if (!probe.ok) {
     return { triggered: false, retryable: probe.retryable, reason: probe.reason };
   }
@@ -169,15 +224,36 @@ export async function triggerHerdrIdleWake(env = process.env, { trustRuntimeIdle
     };
   }
 
-  if (probe.app === "antigravity" && (await isTuiModalOpen(probe.terminalId, probe.hcEnv))) {
-    return {
-      triggered: false,
-      retryable: true,
-      reason: "tui_modal_open",
-    };
+  if (probe.app === "antigravity") {
+    const screenRes = await runHcImpl(["read", probe.terminalId, "--lines", "12"], probe.hcEnv, 3_000);
+    if (!screenRes.ok) {
+      return {
+        triggered: false,
+        retryable: true,
+        reason: `hc_read_failed(${screenRes.code ?? "err"}): ${screenRes.stderr || screenRes.stdout}`,
+      };
+    }
+    const screenCheck = evaluateWakeScreenSafety(screenRes.stdout);
+    if (screenCheck.reason === "unsubmitted_wake_prompt" && isAgyVimModeEnabled(env)) {
+      const submitted = await trySubmitUnsubmittedWakePrompt(
+        probe.terminalId,
+        probe.hcEnv,
+        termStatus,
+        "resubmitted_existing_wake_prompt",
+        runHcImpl,
+      );
+      if (submitted) return submitted;
+    }
+    if (!screenCheck.safe) {
+      return {
+        triggered: false,
+        retryable: true,
+        reason: screenCheck.reason,
+      };
+    }
   }
 
-  const sendRes = await runHc(["send", "--json", probe.terminalId, WAKE_PROMPT], probe.hcEnv, 15_000);
+  const sendRes = await runHcImpl(["send", "--json", probe.terminalId, WAKE_PROMPT], probe.hcEnv, 15_000);
   if (!sendRes.ok) {
     return {
       triggered: false,
@@ -199,22 +275,16 @@ export async function triggerHerdrIdleWake(env = process.env, { trustRuntimeIdle
     // holds only the unsubmitted WAKE_PROMPT, submit it via Ctrl+S (which submits
     // in every Vim mode).
     if (isAgyVimModeEnabled(env)) {
-      const readBefore = await runHc(["read", probe.terminalId, "--lines", "12"], probe.hcEnv, 3_000);
+      const readBefore = await runHcImpl(["read", probe.terminalId, "--lines", "12"], probe.hcEnv, 3_000);
       if (readBefore.ok && hasUnsubmittedWakePrompt(readBefore.stdout)) {
-        const keyRes = await runHc(["keys", probe.terminalId, "ctrl+s"], probe.hcEnv, 5_000);
-        if (keyRes.ok) {
-          await new Promise((r) => setTimeout(r, 400));
-          const readAfter = await runHc(["read", probe.terminalId, "--lines", "12"], probe.hcEnv, 3_000);
-          if (readAfter.ok && !hasUnsubmittedWakePrompt(readAfter.stdout)) {
-            return {
-              triggered: true,
-              retryable: false,
-              terminalStatus: termStatus ?? "silent",
-              output: sendRes.stdout,
-              submittedVia: "ctrl+s",
-            };
-          }
-        }
+        const submitted = await trySubmitUnsubmittedWakePrompt(
+          probe.terminalId,
+          probe.hcEnv,
+          termStatus,
+          sendRes.stdout,
+          runHcImpl,
+        );
+        if (submitted) return submitted;
       }
     }
     return {
