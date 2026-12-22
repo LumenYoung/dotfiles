@@ -41,7 +41,7 @@
   "piVim": {
     "clipboardMirror": "never"
   },
-  "lastChangelogVersion": "1.6.0",
+  "lastChangelogVersion": "1.9.1",
   "theme": "dark",
   "subagents": {
     "agentOverrides": {
@@ -292,6 +292,8 @@
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
     "{\"source\":\"npm:pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
     "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.90.0",
-    "{\"source\":\"npm:pi-prompt-template-model\",\"scope\":\"user\"}": "0.12.3"
-  }
+    "{\"source\":\"npm:pi-prompt-template-model\",\"scope\":\"user\"}": "0.12.3",
+    "{\"source\":\"npm:@estebanforge/pi-antigravity-bridge\",\"scope\":\"user\"}": "1.23.8"
+  },
+  "radiusIntroShown": true
 }

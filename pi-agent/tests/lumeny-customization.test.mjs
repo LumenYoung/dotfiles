@@ -58,6 +58,14 @@ async function registeredProviders() {
   return providers;
 }
 
+test("only Astra 6.2 and 6.3 opt in to explicit tool strictness", async (t) => {
+  setEnvironment(t, { LUMENY_OPENAI_MODEL_IDS: "gpt-6-astra,gpt-6.2-astra,gpt-6.3-astra,gpt-6.1-sol", PI_OFFLINE: "1" });
+  const { models } = (await registeredProviders()).get("lumeny-openai");
+  assert.deepEqual(models.filter((m) => m.compat?.supportsStrictMode).map((m) => m.id).sort(), [
+    "gpt-6.2-astra", "gpt-6.3-astra",
+  ]);
+});
+
 const geminiId = "openrouter/google/gemini-test";
 const neonId = "openrouter/google/gemini-4-neon";
 const claudeId = "openrouter/anthropic/claude-test";
