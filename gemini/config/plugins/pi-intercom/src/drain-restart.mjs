@@ -11,11 +11,23 @@ import {
 } from "./herdr-resume.mjs";
 import { sendIpcRequest } from "./ipc.mjs";
 import { getIpcSocketPath, getSavedAlias, readMainConversationId } from "./state.mjs";
-import { evaluateScreenSafety, extractPromptBoxText } from "./wake.mjs";
+import {
+  evaluateScreenSafety,
+  extractPromptBoxText,
+  inspectBackgroundTasks,
+  isAgyVimModeEnabled,
+} from "./wake.mjs";
 
-export { evaluateScreenSafety, extractPromptBoxText };
+export { evaluateScreenSafety, extractPromptBoxText, inspectBackgroundTasks };
 
 const SAFE_IDLE_STATES = new Set([null, undefined, "idle", "done", "error"]);
+const TIMER_RESTART_NOTICE = "there was a restart";
+const SCREEN_READ_LINES = 20;
+const PI_TOP_DIVIDER_RE = /^\s*─{10,}\s*$/;
+const PI_BOTTOM_DIVIDER_RE = /^\s*─{10,}(?:\s+(INSERT|NORMAL|VISUAL|V-LINE|V-BLOCK|REPLACE))?\s*$/;
+const PI_MODAL_RE = /\b(?:esc\s+(?:Cancel|back|close|to cancel)|enter\s+(?:View|Select|Confirm|to select))\b|↑\/↓\s+(?:Navigate|scroll)|↑↓\s+navigate/i;
+const PI_FOOTER_ALIAS_RE = /\s+•\s+([^\s•]+)\s*$/;
+const HC_INCOMPLETE_LINE_RE = /^\[hc\]\s+incomplete:/i;
 
 function getHcEnv(env = process.env, { stripTerminalId = false } = {}) {
   const next = { ...env };
@@ -101,6 +113,95 @@ export function resolveAgyRestartCommand({
   return null;
 }
 
+export function evaluatePiScreenSafety(screenText) {
+  if (typeof screenText !== "string" || !screenText) {
+    return { safe: false, reason: "empty_screen", vimMode: null };
+  }
+  const rawLines = screenText.split(/\r?\n/);
+  while (rawLines.length > 0 && (!rawLines.at(-1).trim() || HC_INCOMPLETE_LINE_RE.test(rawLines.at(-1).trim()))) {
+    rawLines.pop();
+  }
+  if (rawLines.length === 0) {
+    return { safe: false, reason: "empty_screen", vimMode: null };
+  }
+  const cleaned = rawLines.join("\n");
+  if (PI_MODAL_RE.test(cleaned)) {
+    return { safe: false, reason: "tui_modal_open", vimMode: null };
+  }
+
+  const bottomLimit = rawLines.length - 1;
+  let bottomIdx = -1;
+  let vimMode = null;
+  for (let i = bottomLimit; i >= Math.max(0, bottomLimit - 10); i--) {
+    const m = rawLines[i].match(PI_BOTTOM_DIVIDER_RE);
+    if (m) {
+      bottomIdx = i;
+      vimMode = m[1] || null;
+      break;
+    }
+  }
+  if (bottomIdx <= 0) {
+    return { safe: false, reason: "prompt_not_visible", vimMode: null };
+  }
+
+  let topIdx = -1;
+  for (let i = bottomIdx - 1; i >= Math.max(0, bottomIdx - 12); i--) {
+    if (PI_TOP_DIVIDER_RE.test(rawLines[i])) {
+      topIdx = i;
+      break;
+    }
+  }
+  if (topIdx < 0) {
+    return { safe: false, reason: "prompt_not_visible", vimMode };
+  }
+
+  if (vimMode && vimMode !== "INSERT" && vimMode !== "NORMAL") {
+    return { safe: false, reason: `pi_vim_${vimMode.toLowerCase()}`, vimMode };
+  }
+
+  const boxText = rawLines
+    .slice(topIdx + 1, bottomIdx)
+    .join("\n")
+    .trim();
+  if (boxText.length > 0) {
+    return { safe: false, reason: "user_draft_present", vimMode };
+  }
+
+  return { safe: true, reason: "idle_empty_prompt", vimMode };
+}
+
+export function extractPiFooterAlias(screenText) {
+  if (typeof screenText !== "string" || !screenText) return null;
+  for (const line of screenText.split(/\r?\n/).slice(-6)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("~") && !trimmed.startsWith("/")) continue;
+    const m = trimmed.match(PI_FOOTER_ALIAS_RE);
+    if (m && m[1]) return m[1].trim();
+  }
+  return null;
+}
+
+export function resolvePiRestartCommand({ terminalId, fgPid, env = process.env } = {}) {
+  const resumeFile = path.join(getHerdrResumeDir(env), `${terminalId}.json`);
+  try {
+    const saved = JSON.parse(fs.readFileSync(resumeFile, "utf-8"));
+    if (saved?.agent === "pi" && typeof saved.command === "string" && saved.command.trim()) {
+      const samePid = !fgPid || !saved.pid || saved.pid === fgPid;
+      if (samePid) {
+        return {
+          command: saved.command.trim(),
+          sessionId: saved.sessionId || null,
+          alias: saved.alias || null,
+          source: "herdr_resume_file",
+        };
+      }
+    }
+  } catch {
+    // Ignore missing or unreadable state file.
+  }
+  return null;
+}
+
 export function parseCliArgs(argv) {
   const opts = {
     dryRun: false,
@@ -108,10 +209,31 @@ export function parseCliArgs(argv) {
     switchQuery: null,
     only: null,
     exclude: new Set(),
+    agents: new Set(["agy"]),
+    piMode: "reload", // "reload" (in-place /reload) | "restart" (SIGTERM + resume)
     settleSec: 3,
     pollSec: 2,
     timeoutMin: 0, // 0 = wait until every snapshotted pane finishes (or Ctrl+C)
     watch: null, // null = auto (live watch when stdout is a TTY)
+  };
+
+  const applyAgentsSpec = (spec) => {
+    const parts = spec.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const next = new Set();
+    for (const part of parts) {
+      if (part === "all") {
+        next.add("agy");
+        next.add("pi");
+      } else if (part === "agy" || part === "antigravity") {
+        next.add("agy");
+      } else if (part === "pi") {
+        next.add("pi");
+      } else {
+        throw new Error(`Unknown agent filter: ${part}`);
+      }
+    }
+    if (next.size === 0) throw new Error("Agent filter cannot be empty.");
+    opts.agents = next;
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -120,7 +242,20 @@ export function parseCliArgs(argv) {
     else if (arg === "--dry-run" || arg === "-n") opts.dryRun = true;
     else if (arg === "--watch") opts.watch = true;
     else if (arg === "--no-watch") opts.watch = false;
-    else if (arg === "--switch" && i + 1 < argv.length) opts.switchQuery = argv[++i];
+    else if (arg === "--with-pi" || arg === "--all") opts.agents = new Set(["agy", "pi"]);
+    else if (arg === "--pi" || arg === "--pi-only") opts.agents = new Set(["pi"]);
+    else if (arg === "--agents" && i + 1 < argv.length) applyAgentsSpec(argv[++i]);
+    else if (arg.startsWith("--agents=")) applyAgentsSpec(arg.slice("--agents=".length));
+    else if (arg === "--restart-pi") opts.piMode = "restart";
+    else if (arg === "--pi-mode" && i + 1 < argv.length) {
+      const m = argv[++i].trim().toLowerCase();
+      if (m !== "reload" && m !== "restart") throw new Error(`Invalid --pi-mode: ${m}`);
+      opts.piMode = m;
+    } else if (arg.startsWith("--pi-mode=")) {
+      const m = arg.slice("--pi-mode=".length).trim().toLowerCase();
+      if (m !== "reload" && m !== "restart") throw new Error(`Invalid --pi-mode: ${m}`);
+      opts.piMode = m;
+    } else if (arg === "--switch" && i + 1 < argv.length) opts.switchQuery = argv[++i];
     else if (arg.startsWith("--switch=")) opts.switchQuery = arg.slice("--switch=".length);
     else if (arg === "--only" && i + 1 < argv.length) {
       opts.only = new Set(argv[++i].split(",").map((s) => s.trim()).filter(Boolean));
@@ -147,19 +282,27 @@ function printHelp() {
   process.stdout.write(
     [
       "Usage: agy-drain-restart [options]",
+      "       pi-drain-reload [options]",
+      "       agent-drain-reload [options]",
       "",
-      "Snapshot all currently running Herdr `agy` panes, wait until each one finishes",
-      "its active turn/tasks and has an empty prompt, cleanly exit `agy` (SIGTERM) back",
-      "to its pane shell, and relaunch it with its exact resume command (preserving",
-      "`--agent supervisor` and other launch flags). Exits automatically once every",
-      "snapshotted pane has been restarted (or Ctrl+C).",
+      "Snapshot currently running Herdr `agy` and/or `pi` panes, wait until each one is",
+      "idle with an empty prompt, and safely reload or restart it:",
+      "  - agy panes: SIGTERM back to pane shell and relaunch with exact resume command",
+      "    (auto-restarts timer/cron-only idle panes and sends \"there was a restart\")",
+      "  - pi panes:  in-place `/reload` (handles pi-vim NORMAL -> INSERT automatically),",
+      "    or SIGTERM + resume with `--restart-pi` / `--pi-mode restart`",
       "",
       "Options:",
+      "  --with-pi, --all     Drain both `agy` and `pi` panes together",
+      "  --pi, --pi-only      Drain only `pi` panes",
+      "  --agents <list>      Explicit agent filter: agy, pi, or all (default: agy)",
+      "  --pi-mode <mode>     Pi action: reload (default) or restart",
+      "  --restart-pi         Shorthand for --pi-mode restart (for Pi CLI upgrades)",
       "  --switch <query>     Run `agy-auth switch <query> --target=cli` before draining",
-      "  --dry-run, -n        Show snapshotted panes, states, and resume commands without acting",
+      "  --dry-run, -n        Show snapshotted panes, states, and actions without acting",
       "  --only <t1,t2>       Only drain the listed Herdr terminal addresses",
       "  --exclude <t1,t2>    Skip the listed Herdr terminal addresses",
-      "  --settle <sec>       Consecutive idle seconds required before restart (default: 3)",
+      "  --settle <sec>       Consecutive idle seconds required before action (default: 3)",
       "  --poll <sec>         Poll interval in seconds (default: 2)",
       "  --timeout <min>      Optional timeout in minutes (default: 0 = wait until all finish)",
       "  --watch / --no-watch Force live watch screen on/off (default: on when stdout is a TTY)",
@@ -194,21 +337,23 @@ async function hcRead(addr, lines, env) {
 async function checkIntercomIdle(fgPid, env) {
   try {
     const sock = getIpcSocketPath(fgPid, env);
-    if (!fs.existsSync(sock)) return { ok: true, reason: "no_ipc" };
+    if (!fs.existsSync(sock)) return { ok: true, confirmedIdle: false, reason: "no_ipc" };
     const snap = await sendIpcRequest(sock, { op: "status" }, 500);
-    if (snap?.status === "thinking") return { ok: false, reason: "intercom_thinking" };
-    if ((snap?.unreadCount ?? 0) > 0) return { ok: false, reason: `intercom_unread(${snap.unreadCount})` };
-    if ((snap?.pendingAskCount ?? 0) > 0) return { ok: false, reason: `intercom_pending_ask(${snap.pendingAskCount})` };
-    return { ok: true, reason: "intercom_idle" };
+    if (snap?.status === "thinking") return { ok: false, confirmedIdle: false, reason: "intercom_thinking" };
+    if ((snap?.unreadCount ?? 0) > 0) return { ok: false, confirmedIdle: false, reason: `intercom_unread(${snap.unreadCount})` };
+    return { ok: true, confirmedIdle: snap?.status === "idle", reason: "intercom_idle" };
   } catch {
-    return { ok: true, reason: "ipc_unreachable" };
+    return { ok: true, confirmedIdle: false, reason: "ipc_unreachable" };
   }
 }
 
 async function snapshotTargets(opts, env) {
   const terminals = await hcLs(env);
   const candidates = terminals.filter((t) => {
-    if (t.state !== "live" || t.agent !== "antigravity") return false;
+    if (t.state !== "live") return false;
+    const isAgy = t.agent === "antigravity";
+    const isPi = t.agent === "pi";
+    if (!((isAgy && opts.agents.has("agy")) || (isPi && opts.agents.has("pi")))) return false;
     if (opts.only && !opts.only.has(t.address)) return false;
     if (opts.exclude.has(t.address)) return false;
     return true;
@@ -219,11 +364,14 @@ async function snapshotTargets(opts, env) {
     const info = await hcGet(t.address, env);
     if (!info || info.state !== "live") continue;
 
+    const agentKind = t.agent === "pi" ? "pi" : "agy";
     const rootPid = info.pid;
     const fgPid = info.foreground?.pid;
     const fgName = info.foreground?.name;
     const base = {
       addr: t.address,
+      agent: agentKind,
+      action: agentKind === "pi" ? opts.piMode : "restart",
       where: info.labels?.where || t.where || "",
       initialFgPid: fgPid || null,
       rootPid: rootPid || null,
@@ -238,26 +386,112 @@ async function snapshotTargets(opts, env) {
       newFgPid: null,
     };
 
-    if (fgName !== "agy" || !fgPid || fgPid === rootPid) {
-      base.state = "skipped";
-      base.detail = fgPid === rootPid ? "no_parent_shell" : `fg_is_${fgName || "unknown"}`;
+    if (agentKind === "agy") {
+      if (fgName !== "agy" || !fgPid || fgPid === rootPid) {
+        base.state = "skipped";
+        base.detail = fgPid === rootPid ? "no_parent_shell" : `fg_is_${fgName || "unknown"}`;
+        targets.push(base);
+        continue;
+      }
+
+      const resolved = resolveAgyRestartCommand({ terminalId: t.address, fgPid, env });
+      if (!resolved) {
+        base.state = "skipped";
+        base.detail = "cannot_build_resume_cmd";
+        targets.push(base);
+        continue;
+      }
+
+      base.alias = resolved.alias;
+      base.command = resolved.command;
       targets.push(base);
       continue;
     }
 
-    const resolved = resolveAgyRestartCommand({ terminalId: t.address, fgPid, env });
-    if (!resolved) {
+    // Pi target
+    if (fgName !== "pi" || !fgPid) {
       base.state = "skipped";
-      base.detail = "cannot_build_resume_cmd";
+      base.detail = `fg_is_${fgName || "unknown"}`;
       targets.push(base);
       continue;
     }
 
-    base.alias = resolved.alias;
-    base.command = resolved.command;
+    const piResolved = resolvePiRestartCommand({ terminalId: t.address, fgPid, env });
+    const screen = await hcRead(t.address, 10, env);
+    base.alias = piResolved?.alias || extractPiFooterAlias(screen) || null;
+
+    if (opts.piMode === "restart") {
+      if (fgPid === rootPid) {
+        base.state = "skipped";
+        base.detail = "no_parent_shell";
+        targets.push(base);
+        continue;
+      }
+      if (!piResolved?.command) {
+        base.state = "skipped";
+        base.detail = "cannot_build_pi_resume_cmd";
+        targets.push(base);
+        continue;
+      }
+      base.command = piResolved.command;
+    } else {
+      base.command = "/reload";
+    }
     targets.push(base);
   }
   return targets;
+}
+
+export function classifyPaneReadiness({ hcStatus, intercom, screen }) {
+  if (!intercom.ok) {
+    return { ready: false, detail: `waiting(${intercom.reason})` };
+  }
+
+  const screenCheck = evaluateScreenSafety(screen);
+  if (!screenCheck.safe) {
+    if (!SAFE_IDLE_STATES.has(hcStatus)) {
+      return { ready: false, detail: `waiting(${hcStatus})` };
+    }
+    return { ready: false, detail: `waiting(${screenCheck.reason})` };
+  }
+
+  const bg = inspectBackgroundTasks(screen);
+  if (bg.kind === "bg_tasks") {
+    return { ready: false, detail: `waiting(bg_tasks:${bg.taskCount})` };
+  }
+
+  if (bg.kind === "timer_only") {
+    if (!SAFE_IDLE_STATES.has(hcStatus) && !intercom.confirmedIdle) {
+      return { ready: false, detail: `waiting(${hcStatus})` };
+    }
+    return {
+      ready: true,
+      detail: `ready(timer_only:${bg.tasks.join(", ")})`,
+      hadTimers: true,
+      timerSummary: bg.tasks.join(", "),
+    };
+  }
+
+  if (!SAFE_IDLE_STATES.has(hcStatus) && !intercom.confirmedIdle) {
+    return { ready: false, detail: `waiting(${hcStatus})` };
+  }
+
+  return { ready: true, detail: "ready", hadTimers: false };
+}
+
+export function classifyPiPaneReadiness({ hcStatus, screen }) {
+  if (!SAFE_IDLE_STATES.has(hcStatus)) {
+    return { ready: false, detail: `waiting(${hcStatus})` };
+  }
+  const screenCheck = evaluatePiScreenSafety(screen);
+  if (!screenCheck.safe) {
+    return { ready: false, detail: `waiting(${screenCheck.reason})` };
+  }
+  return {
+    ready: true,
+    detail: screenCheck.vimMode === "NORMAL" ? "ready(vim:NORMAL)" : "ready",
+    vimMode: screenCheck.vimMode,
+  };
 }
 
 async function checkPaneReady(target, env) {
@@ -270,17 +504,19 @@ async function checkPaneReady(target, env) {
   const fgName = info.foreground?.name;
   target.status = info.status?.state ?? null;
 
+  const expectedFg = target.agent === "pi" ? "pi" : "agy";
   if (fgPid !== target.initialFgPid) {
-    target.newFgPid = fgName === "agy" ? fgPid : null;
+    target.newFgPid = fgName === expectedFg ? fgPid : null;
     return {
       terminalDone: true,
       state: "done",
-      detail: fgName === "agy" ? `already_restarted(pid=${fgPid})` : `exited_to_${fgName || "shell"}`,
+      detail: fgName === expectedFg ? `already_restarted(pid=${fgPid})` : `exited_to_${fgName || "shell"}`,
     };
   }
 
-  if (!SAFE_IDLE_STATES.has(target.status)) {
-    return { ready: false, detail: `waiting(${target.status})` };
+  if (target.agent === "pi") {
+    const screen = await hcRead(target.addr, SCREEN_READ_LINES, env);
+    return classifyPiPaneReadiness({ hcStatus: target.status, screen });
   }
 
   const intercom = await checkIntercomIdle(target.initialFgPid, env);
@@ -288,13 +524,8 @@ async function checkPaneReady(target, env) {
     return { ready: false, detail: `waiting(${intercom.reason})` };
   }
 
-  const screen = await hcRead(target.addr, 12, env);
-  const screenCheck = evaluateScreenSafety(screen);
-  if (!screenCheck.safe) {
-    return { ready: false, detail: `waiting(${screenCheck.reason})` };
-  }
-
-  return { ready: true, detail: "ready" };
+  const screen = await hcRead(target.addr, SCREEN_READ_LINES, env);
+  return classifyPaneReadiness({ hcStatus: target.status, intercom, screen });
 }
 
 export function formatDuration(ms) {
@@ -401,9 +632,119 @@ function paneTag(t) {
   return t.alias ? `${t.addr} (${t.alias})` : t.addr;
 }
 
+async function notifyRestartedTimerPane(addr, env, message = TIMER_RESTART_NOTICE) {
+  const hcEnv = getHcEnv(env, { stripTerminalId: true });
+  const readyDeadline = Date.now() + 25_000;
+  let promptReady = false;
+  while (Date.now() < readyDeadline) {
+    await sleep(500);
+    const screen = await hcRead(addr, SCREEN_READ_LINES, env);
+    if (evaluateScreenSafety(screen).safe) {
+      promptReady = true;
+      break;
+    }
+  }
+  if (!promptReady) {
+    return { notified: false, reason: "boot_prompt_timeout" };
+  }
+
+  const sendRes = await runCommand("hc", ["send", "--json", addr, message], hcEnv, 15_000);
+  if (!sendRes.ok) {
+    return { notified: false, reason: `hc_send_failed(${sendRes.stderr || sendRes.stdout})` };
+  }
+
+  let parsed = null;
+  try {
+    parsed = sendRes.stdout ? JSON.parse(sendRes.stdout) : null;
+  } catch {
+    // non-JSON fallback
+  }
+
+  if (parsed && parsed.started === false && isAgyVimModeEnabled(env)) {
+    const after = await hcRead(addr, SCREEN_READ_LINES, env);
+    if (extractPromptBoxText(after) === message) {
+      const keyRes = await runCommand("hc", ["keys", addr, "ctrl+s"], hcEnv, 5_000);
+      if (keyRes.ok) return { notified: true, submittedVia: "ctrl+s" };
+    }
+    return { notified: false, reason: `hc_send_not_started(${parsed.status ?? "unknown"})` };
+  }
+
+  return { notified: true };
+}
+
+async function reloadPiPane(target, env) {
+  const preCheck = await checkPaneReady(target, env);
+  if (preCheck.terminalDone) {
+    target.state = preCheck.state;
+    target.detail = preCheck.detail;
+    logLine(`[${paneTag(target)}] ${target.detail}`);
+    return;
+  }
+  if (!preCheck.ready) {
+    target.idleSince = null;
+    target.detail = preCheck.detail;
+    return;
+  }
+
+  target.state = "restarting";
+  logLine(`[${paneTag(target)}] pi idle -> sending /reload${preCheck.vimMode === "NORMAL" ? " (vim NORMAL -> INSERT)" : ""}`);
+
+  const hcEnv = getHcEnv(env, { stripTerminalId: true });
+  if (preCheck.vimMode === "NORMAL") {
+    const keyRes = await runCommand("hc", ["keys", target.addr, "i"], hcEnv, 5_000);
+    if (!keyRes.ok) {
+      target.state = "failed";
+      target.detail = `vim_insert_failed(${keyRes.stderr || keyRes.stdout})`;
+      logLine(`[${paneTag(target)}] ERROR: ${target.detail}`);
+      return;
+    }
+    await sleep(150);
+    const afterInsert = await hcRead(target.addr, SCREEN_READ_LINES, env);
+    const recheck = evaluatePiScreenSafety(afterInsert);
+    if (!recheck.safe || recheck.vimMode === "NORMAL") {
+      target.state = "pending";
+      target.idleSince = null;
+      target.detail = `waiting(${recheck.safe ? "vim_still_normal" : recheck.reason})`;
+      return;
+    }
+  }
+
+  const sendRes = await runCommand("hc", ["send", "--json", target.addr, "/reload"], hcEnv, 15_000);
+  if (!sendRes.ok) {
+    target.state = "failed";
+    target.detail = `hc_send_failed(${sendRes.stderr || sendRes.stdout})`;
+    logLine(`[${paneTag(target)}] ERROR: ${target.detail}`);
+    return;
+  }
+
+  // Wait up to 8s for Pi to print its reload confirmation.
+  const confirmDeadline = Date.now() + 8_000;
+  let confirmed = false;
+  while (Date.now() < confirmDeadline) {
+    await sleep(350);
+    const screen = await hcRead(target.addr, SCREEN_READ_LINES, env);
+    if (screen && /Reloaded\s+keybindings|Reloaded\s+extensions|Reloaded\b/i.test(screen)) {
+      confirmed = true;
+      break;
+    }
+  }
+
+  target.state = "restarted";
+  target.detail = confirmed ? "reloaded" : "reload_sent";
+  logLine(`[${paneTag(target)}] OK -> pi ${target.detail}`);
+}
+
 async function restartPane(target, env) {
+  if (target.agent === "pi" && target.action === "reload") {
+    return reloadPiPane(target, env);
+  }
+
+  const expectedFg = target.agent === "pi" ? "pi" : "agy";
   // Refresh resume command right before stopping in case conversation/alias changed while waiting.
-  const latest = resolveAgyRestartCommand({ terminalId: target.addr, fgPid: target.initialFgPid, env });
+  const latest =
+    target.agent === "pi"
+      ? resolvePiRestartCommand({ terminalId: target.addr, fgPid: target.initialFgPid, env })
+      : resolveAgyRestartCommand({ terminalId: target.addr, fgPid: target.initialFgPid, env });
   if (latest?.command) {
     target.command = latest.command;
     if (latest.alias) target.alias = latest.alias;
@@ -423,8 +764,12 @@ async function restartPane(target, env) {
     return;
   }
 
+  const hadTimers = Boolean(preCheck.hadTimers);
+  const timerSummary = preCheck.timerSummary || "";
   target.state = "restarting";
-  logLine(`[${paneTag(target)}] idle -> SIGTERM pid=${target.initialFgPid}, relaunch: ${target.command}`);
+  logLine(
+    `[${paneTag(target)}] ${hadTimers ? `timer_only(${timerSummary})` : "idle"} -> SIGTERM pid=${target.initialFgPid}, relaunch: ${target.command}`,
+  );
 
   try {
     process.kill(target.initialFgPid, "SIGTERM");
@@ -479,18 +824,36 @@ async function restartPane(target, env) {
     return;
   }
 
-  // Confirm new agy process came up in the pane.
+  // Confirm new process came up in the pane.
   const startDeadline = Date.now() + 8_000;
+  let newPid = null;
   while (Date.now() < startDeadline) {
     await sleep(300);
     const info = await hcGet(target.addr, env);
-    if (info?.foreground?.name === "agy" && info.foreground.pid !== target.initialFgPid) {
-      target.state = "restarted";
-      target.newFgPid = info.foreground.pid;
-      target.detail = `restarted(pid=${info.foreground.pid})`;
-      logLine(`[${paneTag(target)}] OK -> new agy pid=${info.foreground.pid}`);
-      return;
+    if (info?.foreground?.name === expectedFg && info.foreground.pid !== target.initialFgPid) {
+      newPid = info.foreground.pid;
+      target.newFgPid = newPid;
+      break;
     }
+  }
+
+  if (hadTimers && target.agent === "agy") {
+    const notifyRes = await notifyRestartedTimerPane(target.addr, env);
+    target.state = "restarted";
+    target.detail = newPid
+      ? `restarted(pid=${newPid}, ${notifyRes.notified ? "notified" : `notify:${notifyRes.reason}`})`
+      : `relaunch_sent(${notifyRes.notified ? "notified" : `notify:${notifyRes.reason}`})`;
+    logLine(
+      `[${paneTag(target)}] OK -> ${newPid ? `new ${expectedFg} pid=${newPid}` : "relaunch sent"}; ${notifyRes.notified ? `sent "${TIMER_RESTART_NOTICE}"` : `notice skipped (${notifyRes.reason})`}`,
+    );
+    return;
+  }
+
+  if (newPid) {
+    target.state = "restarted";
+    target.detail = `restarted(pid=${newPid})`;
+    logLine(`[${paneTag(target)}] OK -> new ${expectedFg} pid=${newPid}`);
+    return;
   }
 
   target.state = "restarted";
@@ -516,9 +879,10 @@ async function main() {
     if (sw.stdout) logLine(`agy-auth: ${sw.stdout.split("\n")[0]}`);
   }
 
+  const agentLabel = [...opts.agents].sort().join("+");
   const targets = await snapshotTargets(opts, env);
   if (targets.length === 0) {
-    logLine("No live agy panes matched.");
+    logLine(`No live ${agentLabel} panes matched.`);
     return;
   }
 
@@ -526,11 +890,11 @@ async function main() {
     if (opts.switchQuery) {
       process.stdout.write(`Would run: agy-auth switch ${shellQuoteArg(opts.switchQuery)} --target=cli\n`);
     }
-    process.stdout.write(`Dry-run snapshot (${targets.length} live agy panes):\n`);
+    process.stdout.write(`Dry-run snapshot (${targets.length} live ${agentLabel} panes):\n`);
     for (const t of targets) {
       const check = t.state === "pending" ? await checkPaneReady(t, env) : { detail: t.detail };
       process.stdout.write(
-        `- ${paneTag(t).padEnd(24)} | ${(t.status || "silent").padEnd(8)} | ${(check.detail || t.detail).padEnd(24)} | ${t.command || "(skip)"}\n`,
+        `- ${paneTag(t).padEnd(24)} | ${t.agent.padEnd(3)} | ${(t.status || "silent").padEnd(8)} | ${(check.detail || t.detail).padEnd(36)} | ${t.command || "(skip)"}\n`,
       );
     }
     return;

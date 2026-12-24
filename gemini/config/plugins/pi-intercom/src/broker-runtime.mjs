@@ -28,6 +28,7 @@ const DEFAULT_ASK_STALE_CHECK_MS = 300;
 const DEFAULT_SEND_STALE_CHECK_MS = 2_500;
 const ASK_BACKOFF_STEPS_MS = [500, 1_000, 2_000, 3_000];
 const ASK_BACKOFF_MAX_MS = 5_000;
+const DEFAULT_PENDING_ASK_TTL_MS = 10 * 60_000;
 
 export function computeWakeBackoffMs(attempts, isUrgentAsk = false) {
   const n = Math.max(1, Math.floor(Number(attempts) || 1));
@@ -67,6 +68,7 @@ export class AgyIntercomRuntime {
     this.sendWakeDelayMs = sendWakeDelayMs;
     this.askStaleCheckMs = askStaleCheckMs;
     this.sendStaleCheckMs = sendStaleCheckMs;
+    this.pendingAskTtlMs = DEFAULT_PENDING_ASK_TTL_MS;
     this.agyPid = findAgyRootPid();
     this.client = new IntercomBrokerClient();
     this.sessionId = randomUUID();
@@ -556,8 +558,21 @@ export class AgyIntercomRuntime {
     });
   }
 
+  pruneStalePendingAsks(now = Date.now()) {
+    if (this.pendingAsks.size === 0 || !(this.pendingAskTtlMs > 0)) return 0;
+    let pruned = 0;
+    for (const [id, entry] of this.pendingAsks) {
+      if (now - (entry?.receivedAt ?? 0) >= this.pendingAskTtlMs) {
+        this.pendingAsks.delete(id);
+        pruned += 1;
+      }
+    }
+    return pruned;
+  }
+
   getIdentitySnapshot() {
     this.refreshConversationFromPresence({ syncTitle: false });
+    this.pruneStalePendingAsks();
     return {
       connected: this.client.isConnected(),
       sessionId: this.sessionId,

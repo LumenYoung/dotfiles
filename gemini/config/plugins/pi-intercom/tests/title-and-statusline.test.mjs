@@ -17,9 +17,14 @@ import { buildInboundInjectSteps } from "../src/hook-runner.mjs";
 import { LEGACY_WAKE_PROMPT, WAKE_PROMPT } from "../src/state.mjs";
 import { buildAgyResumeCommand, getHerdrResumeDir, recordAgyHerdrResume } from "../src/herdr-resume.mjs";
 import {
+  classifyPaneReadiness,
+  classifyPiPaneReadiness,
+  evaluatePiScreenSafety,
   evaluateScreenSafety,
+  extractPiFooterAlias,
   formatDuration,
   formatWatchView,
+  inspectBackgroundTasks,
   parseCliArgs,
   resolveAgyRestartCommand,
 } from "../src/drain-restart.mjs";
@@ -454,6 +459,57 @@ test("drain-restart screen safety and command resolution handle drafts, modals, 
     assert.deepEqual([...parsed.exclude], ["t84"]);
     assert.equal(parseCliArgs(["--watch"]).watch, true);
     assert.equal(parseCliArgs([]).watch, null);
+    assert.deepEqual([...parseCliArgs([]).agents], ["agy"]);
+    assert.deepEqual([...parseCliArgs(["--pi"]).agents], ["pi"]);
+    assert.deepEqual([...parseCliArgs(["--all"]).agents].sort(), ["agy", "pi"]);
+    assert.equal(parseCliArgs(["--pi", "--restart-pi"]).piMode, "restart");
+    assert.equal(parseCliArgs(["--pi"]).piMode, "reload");
+
+    // Pi screen safety: INSERT, NORMAL, VISUAL, draft, modal, and trailing [hc] incomplete line.
+    const piIdleInsert = [
+      "Audit complete.",
+      divider,
+      "",
+      `${divider} INSERT`,
+      "~/git/Infigen (main) • mlt2",
+      "↑19M ↓1.9M R314M CH99.5% $54.083 48.3%/256k   (lumeny-openai) gpt-6.3-astra • high",
+      "[hc] incomplete: older output may be missing",
+    ].join("\n");
+    assert.deepEqual(evaluatePiScreenSafety(piIdleInsert), { safe: true, reason: "idle_empty_prompt", vimMode: "INSERT" });
+    assert.equal(extractPiFooterAlias(piIdleInsert), "mlt2");
+    assert.equal(
+      extractPiFooterAlias([
+        divider,
+        "",
+        `${divider} INSERT`,
+        "~/dotfiles (master)",
+        "↑74k ↓3.8k R693k CH99.6%   (lumeny-openai) gpt-6.3-astra • high",
+      ].join("\n")),
+      null,
+    );
+    assert.deepEqual(classifyPiPaneReadiness({ hcStatus: "done", screen: piIdleInsert }), {
+      ready: true,
+      detail: "ready",
+      vimMode: "INSERT",
+    });
+
+    const piIdleNormal = [divider, "", `${divider} NORMAL`, "~/dotfiles (master) • spec-invest"].join("\n");
+    assert.deepEqual(evaluatePiScreenSafety(piIdleNormal), { safe: true, reason: "idle_empty_prompt", vimMode: "NORMAL" });
+    assert.deepEqual(classifyPiPaneReadiness({ hcStatus: "idle", screen: piIdleNormal }), {
+      ready: true,
+      detail: "ready(vim:NORMAL)",
+      vimMode: "NORMAL",
+    });
+
+    const piVisual = [divider, "", `${divider} VISUAL`, "~/dotfiles (master) • spec-invest"].join("\n");
+    assert.deepEqual(evaluatePiScreenSafety(piVisual), { safe: false, reason: "pi_vim_visual", vimMode: "VISUAL" });
+
+    const piDraft = [divider, "half typed prompt", `${divider} INSERT`, "~/dotfiles (master) • spec-invest"].join("\n");
+    assert.deepEqual(evaluatePiScreenSafety(piDraft), { safe: false, reason: "user_draft_present", vimMode: "INSERT" });
+    assert.deepEqual(classifyPiPaneReadiness({ hcStatus: "working", screen: piIdleInsert }), {
+      ready: false,
+      detail: "waiting(working)",
+    });
   } finally {
     cleanup();
   }
@@ -528,6 +584,83 @@ test("triggerHerdrIdleWake blocks when a user draft is present and never appends
   assert.deepEqual(evaluateScreenSafety(idleWithTimerBanner), { safe: true, reason: "idle_empty_prompt" });
   assert.deepEqual(evaluateWakeScreenSafety(draftWithTimerBanner), { safe: false, reason: "user_draft_present" });
   assert.deepEqual(evaluateWakeScreenSafety(dotWithTimerBanner), { safe: false, reason: "unsubmitted_wake_prompt" });
+
+  // Background-task classification: timer/cron-only vs real background shell tasks vs overflow.
+  assert.deepEqual(inspectBackgroundTasks(idleScreen), { kind: "none", taskCount: 0, tasks: [] });
+  assert.deepEqual(inspectBackgroundTasks(idleWithTimerBanner), {
+    kind: "timer_only",
+    taskCount: 1,
+    tasks: ["1h timer"],
+  });
+  const cronOnlyScreen = [
+    "Previous reply",
+    divider,
+    ">",
+    divider,
+    "  ● [01:11:16] cron (every 2 hours) running",
+    divider,
+    "-- INSERT -- ? for shortcuts   auto · supervisor · 1 task(s) · /tasks",
+  ].join("\n");
+  assert.deepEqual(inspectBackgroundTasks(cronOnlyScreen), {
+    kind: "timer_only",
+    taskCount: 1,
+    tasks: ["cron (every 2 hours)"],
+  });
+  const shellBgScreen = [
+    "Previous reply",
+    divider,
+    ">",
+    divider,
+    "  ● [14:44:44] set -euo pipefail KSH=(kubectl ...) running",
+    divider,
+    "-- INSERT -- ? for shortcuts   auto · 1 task(s) · /tasks",
+  ].join("\n");
+  assert.equal(inspectBackgroundTasks(shellBgScreen).kind, "bg_tasks");
+  const overflowScreen = [
+    "Previous reply",
+    divider,
+    ">",
+    divider,
+    "  ● [12:57:25] 2h timer running",
+    "  ↓ 2 more",
+    divider,
+    "-- INSERT -- ? for shortcuts   auto · 3 task(s) · /tasks",
+  ].join("\n");
+  assert.equal(inspectBackgroundTasks(overflowScreen).kind, "bg_tasks");
+
+  // drain-restart readiness classification:
+  assert.deepEqual(
+    classifyPaneReadiness({
+      hcStatus: "working",
+      intercom: { ok: true, confirmedIdle: true, reason: "intercom_idle" },
+      screen: idleWithTimerBanner,
+    }),
+    { ready: true, detail: "ready(timer_only:1h timer)", hadTimers: true, timerSummary: "1h timer" },
+  );
+  assert.deepEqual(
+    classifyPaneReadiness({
+      hcStatus: "working",
+      intercom: { ok: true, confirmedIdle: true, reason: "intercom_idle" },
+      screen: shellBgScreen,
+    }),
+    { ready: false, detail: "waiting(bg_tasks:1)" },
+  );
+  assert.deepEqual(
+    classifyPaneReadiness({
+      hcStatus: "working",
+      intercom: { ok: true, confirmedIdle: true, reason: "intercom_idle" },
+      screen: idleScreen,
+    }),
+    { ready: true, detail: "ready", hadTimers: false },
+  );
+  assert.deepEqual(
+    classifyPaneReadiness({
+      hcStatus: "working",
+      intercom: { ok: true, confirmedIdle: false, reason: "no_ipc" },
+      screen: idleScreen,
+    }),
+    { ready: false, detail: "waiting(working)" },
+  );
 
   const probeImpl = async () => ({
     ok: true,

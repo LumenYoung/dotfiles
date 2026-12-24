@@ -8,6 +8,10 @@ const SAFE_WAKE_STATES = new Set([null, "idle", "done", "error"]);
 const TUI_MODAL_RE = /\b(?:esc\s+(?:Cancel|back|close)|enter\s+(?:View|Select|Confirm))\b|↑\/↓\s+(?:Navigate|scroll)/i;
 const PROMPT_DIVIDER_RE = /^\s*─{10,}\s*$/;
 const PROMPT_MARKER_RE = /^\s*[>›❯](?:\s|$)/;
+const TASK_COUNT_RE = /\b(\d+)\s+task\(s\)/i;
+const RUNNING_TASK_LINE_RE = /^\s*●\s*\[\d{2}:\d{2}:\d{2}\]\s+(.+?)\s+running\s*$/;
+const TASK_OVERFLOW_LINE_RE = /^\s*↓\s+\d+\s+more\s*$/;
+const TIMER_OR_CRON_DESC_RE = /^(?:\d+(?:\.\d+)?\s*[smhd](?:\s+\d+(?:\.\d+)?\s*[smhd])*\s+timer|cron\b.*)$/i;
 const EMPTY_PROMPT_PLACEHOLDER_RE =
   /^(?:(?:Auto mode|Plan mode|Accept edits|Default mode):|(?:Ask anything|Type (?:a|your) message|Send a message|Enter a prompt)\b|.*\(shift\+tab to cycle\)\s*$)/i;
 
@@ -22,31 +26,88 @@ export function isAgyVimModeEnabled(env = process.env) {
   }
 }
 
-export function extractPromptBoxText(screenText) {
-  if (typeof screenText !== "string" || !screenText) return null;
-  const lines = screenText.split(/\r?\n/);
+function findPromptBoxBounds(lines) {
   const dividerIndices = [];
   for (let i = 0; i < lines.length; i++) {
     if (PROMPT_DIVIDER_RE.test(lines[i])) dividerIndices.push(i);
   }
   if (dividerIndices.length < 2) return null;
-  // Scan consecutive divider pairs from the bottom up so footer banners rendered
-  // below the prompt box (e.g. `● [14:30:10] 1h timer running` enclosed by a
-  // third divider) are skipped instead of misclassified as a user draft.
   const bottomLimit = lines.length - 1;
   for (let d = dividerIndices.length - 1; d >= 1; d--) {
     const start = dividerIndices[d - 1] + 1;
     const end = dividerIndices[d];
-    if (bottomLimit - end > 10) break;
+    if (bottomLimit - end > 14) break;
     const promptLines = lines.slice(start, end);
     if (promptLines.length === 0) continue;
     if (!PROMPT_MARKER_RE.test(promptLines[0])) continue;
-    return promptLines
-      .map((line, idx) => (idx === 0 ? line.replace(/^\s*[>›❯]\s*/, "") : line))
-      .join("\n")
-      .trim();
+    return { start, end, promptLines, dividerIndices, promptBottomDividerIdx: d };
   }
   return null;
+}
+
+export function extractPromptBoxText(screenText) {
+  if (typeof screenText !== "string" || !screenText) return null;
+  const lines = screenText.split(/\r?\n/);
+  const bounds = findPromptBoxBounds(lines);
+  if (!bounds) return null;
+  return bounds.promptLines
+    .map((line, idx) => (idx === 0 ? line.replace(/^\s*[>›❯]\s*/, "") : line))
+    .join("\n")
+    .trim();
+}
+
+/**
+ * Inspect AGY's bottom task banner (below the prompt box) and statusline task count.
+ * Fail-closed: returns `timer_only` ONLY when every visible running task matches a
+ * schedule timer/cron description, no `↓ N more` overflow line hides additional tasks,
+ * and the visible count matches the statusline's `N task(s)` badge when present.
+ */
+export function inspectBackgroundTasks(screenText) {
+  if (typeof screenText !== "string" || !screenText) {
+    return { kind: "none", taskCount: 0, tasks: [] };
+  }
+  const lines = screenText.split(/\r?\n/);
+  const bounds = findPromptBoxBounds(lines);
+  const tailLines = bounds ? lines.slice(bounds.end + 1) : lines.slice(-12);
+  const countMatch = tailLines.join("\n").match(TASK_COUNT_RE);
+  const badgeCount = countMatch ? Number(countMatch[1]) : 0;
+
+  let bannerLines = tailLines;
+  if (bounds && bounds.promptBottomDividerIdx + 1 < bounds.dividerIndices.length) {
+    const nextDivider = bounds.dividerIndices[bounds.promptBottomDividerIdx + 1];
+    bannerLines = lines.slice(bounds.end + 1, nextDivider);
+  }
+
+  const tasks = [];
+  let hasOverflow = false;
+  for (const line of bannerLines) {
+    if (TASK_OVERFLOW_LINE_RE.test(line)) {
+      hasOverflow = true;
+      continue;
+    }
+    const m = line.match(RUNNING_TASK_LINE_RE);
+    if (m) tasks.push(m[1].trim());
+  }
+
+  if (badgeCount === 0 && tasks.length === 0 && !hasOverflow) {
+    return { kind: "none", taskCount: 0, tasks: [] };
+  }
+
+  const allTimers =
+    !hasOverflow &&
+    tasks.length > 0 &&
+    (badgeCount === 0 || tasks.length === badgeCount) &&
+    tasks.every((desc) => TIMER_OR_CRON_DESC_RE.test(desc));
+
+  if (allTimers) {
+    return { kind: "timer_only", taskCount: tasks.length, tasks };
+  }
+
+  return {
+    kind: "bg_tasks",
+    taskCount: Math.max(badgeCount, tasks.length),
+    tasks,
+  };
 }
 
 export function evaluateScreenSafety(screenText) {
@@ -165,7 +226,7 @@ async function trySubmitUnsubmittedWakePrompt(terminalId, hcEnv, termStatus, out
   const keyRes = await runHcImpl(["keys", terminalId, "ctrl+s"], hcEnv, 5_000);
   if (!keyRes.ok) return null;
   await new Promise((r) => setTimeout(r, 400));
-  const readAfter = await runHcImpl(["read", terminalId, "--lines", "16"], hcEnv, 3_000);
+  const readAfter = await runHcImpl(["read", terminalId, "--lines", "20"], hcEnv, 3_000);
   if (readAfter.ok && !hasUnsubmittedWakePrompt(readAfter.stdout)) {
     return {
       triggered: true,
@@ -235,7 +296,7 @@ export async function triggerHerdrIdleWake(
   }
 
   if (probe.app === "antigravity") {
-    const screenRes = await runHcImpl(["read", probe.terminalId, "--lines", "16"], probe.hcEnv, 3_000);
+    const screenRes = await runHcImpl(["read", probe.terminalId, "--lines", "20"], probe.hcEnv, 3_000);
     if (!screenRes.ok) {
       return {
         triggered: false,
@@ -285,7 +346,7 @@ export async function triggerHerdrIdleWake(
     // holds only the unsubmitted WAKE_PROMPT, submit it via Ctrl+S (which submits
     // in every Vim mode).
     if (isAgyVimModeEnabled(env)) {
-      const readBefore = await runHcImpl(["read", probe.terminalId, "--lines", "16"], probe.hcEnv, 3_000);
+      const readBefore = await runHcImpl(["read", probe.terminalId, "--lines", "20"], probe.hcEnv, 3_000);
       if (readBefore.ok && hasUnsubmittedWakePrompt(readBefore.stdout)) {
         const submitted = await trySubmitUnsubmittedWakePrompt(
           probe.terminalId,
