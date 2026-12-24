@@ -7,6 +7,7 @@ import { WAKE_PROMPT } from "./state.mjs";
 const SAFE_WAKE_STATES = new Set([null, "idle", "done", "error"]);
 const TUI_MODAL_RE = /\b(?:esc\s+(?:Cancel|back|close)|enter\s+(?:View|Select|Confirm))\b|↑\/↓\s+(?:Navigate|scroll)/i;
 const PROMPT_DIVIDER_RE = /^\s*─{10,}\s*$/;
+const PROMPT_MARKER_RE = /^\s*[>›❯](?:\s|$)/;
 const EMPTY_PROMPT_PLACEHOLDER_RE =
   /^(?:(?:Auto mode|Plan mode|Accept edits|Default mode):|(?:Ask anything|Type (?:a|your) message|Send a message|Enter a prompt)\b|.*\(shift\+tab to cycle\)\s*$)/i;
 
@@ -29,14 +30,23 @@ export function extractPromptBoxText(screenText) {
     if (PROMPT_DIVIDER_RE.test(lines[i])) dividerIndices.push(i);
   }
   if (dividerIndices.length < 2) return null;
-  const start = dividerIndices[dividerIndices.length - 2] + 1;
-  const end = dividerIndices[dividerIndices.length - 1];
-  const promptLines = lines.slice(start, end);
-  if (promptLines.length === 0) return null;
-  return promptLines
-    .map((line, idx) => (idx === 0 ? line.replace(/^\s*[>›❯]\s*/, "") : line))
-    .join("\n")
-    .trim();
+  // Scan consecutive divider pairs from the bottom up so footer banners rendered
+  // below the prompt box (e.g. `● [14:30:10] 1h timer running` enclosed by a
+  // third divider) are skipped instead of misclassified as a user draft.
+  const bottomLimit = lines.length - 1;
+  for (let d = dividerIndices.length - 1; d >= 1; d--) {
+    const start = dividerIndices[d - 1] + 1;
+    const end = dividerIndices[d];
+    if (bottomLimit - end > 10) break;
+    const promptLines = lines.slice(start, end);
+    if (promptLines.length === 0) continue;
+    if (!PROMPT_MARKER_RE.test(promptLines[0])) continue;
+    return promptLines
+      .map((line, idx) => (idx === 0 ? line.replace(/^\s*[>›❯]\s*/, "") : line))
+      .join("\n")
+      .trim();
+  }
+  return null;
 }
 
 export function evaluateScreenSafety(screenText) {
@@ -155,7 +165,7 @@ async function trySubmitUnsubmittedWakePrompt(terminalId, hcEnv, termStatus, out
   const keyRes = await runHcImpl(["keys", terminalId, "ctrl+s"], hcEnv, 5_000);
   if (!keyRes.ok) return null;
   await new Promise((r) => setTimeout(r, 400));
-  const readAfter = await runHcImpl(["read", terminalId, "--lines", "12"], hcEnv, 3_000);
+  const readAfter = await runHcImpl(["read", terminalId, "--lines", "16"], hcEnv, 3_000);
   if (readAfter.ok && !hasUnsubmittedWakePrompt(readAfter.stdout)) {
     return {
       triggered: true,
@@ -225,7 +235,7 @@ export async function triggerHerdrIdleWake(
   }
 
   if (probe.app === "antigravity") {
-    const screenRes = await runHcImpl(["read", probe.terminalId, "--lines", "12"], probe.hcEnv, 3_000);
+    const screenRes = await runHcImpl(["read", probe.terminalId, "--lines", "16"], probe.hcEnv, 3_000);
     if (!screenRes.ok) {
       return {
         triggered: false,
@@ -275,7 +285,7 @@ export async function triggerHerdrIdleWake(
     // holds only the unsubmitted WAKE_PROMPT, submit it via Ctrl+S (which submits
     // in every Vim mode).
     if (isAgyVimModeEnabled(env)) {
-      const readBefore = await runHcImpl(["read", probe.terminalId, "--lines", "12"], probe.hcEnv, 3_000);
+      const readBefore = await runHcImpl(["read", probe.terminalId, "--lines", "16"], probe.hcEnv, 3_000);
       if (readBefore.ok && hasUnsubmittedWakePrompt(readBefore.stdout)) {
         const submitted = await trySubmitUnsubmittedWakePrompt(
           probe.terminalId,

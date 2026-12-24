@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { syncConversationTitle } from "../src/conversation-title.mjs";
-import { AgyIntercomRuntime } from "../src/broker-runtime.mjs";
+import { AgyIntercomRuntime, computeWakeBackoffMs } from "../src/broker-runtime.mjs";
 import { saveAlias } from "../src/state.mjs";
 import { formatStatusLine, resolveSessionLabel } from "../src/statusline.mjs";
 import {
@@ -491,10 +491,43 @@ test("triggerHerdrIdleWake blocks when a user draft is present and never appends
   const draftScreen = ["Previous reply", divider, "> 是不是应该让", divider, "auto · Gemini 4 Neon"].join("\n");
   const idleScreen = ["Previous reply", divider, "> Auto mode: edits & safe commands (shift+tab to cycle)", divider, "-- INSERT --"].join("\n");
   const unsubmittedDotScreen = ["Previous reply", divider, `> ${WAKE_PROMPT}`, divider, "-- INSERT --"].join("\n");
+  const idleWithTimerBanner = [
+    "Previous reply",
+    divider,
+    ">",
+    divider,
+    "  ● [14:30:10] 1h timer running",
+    divider,
+    "-- INSERT -- ? for shortcuts   auto · supervisor (Gemini Neon · high)  /agents · 1 task(s) · /tasks",
+    "alias: jevision-0-agy",
+  ].join("\n");
+  const draftWithTimerBanner = [
+    "Previous reply",
+    divider,
+    "> 是不是应该让",
+    divider,
+    "  ● [14:30:10] 1h timer running",
+    divider,
+    "-- INSERT -- ? for shortcuts",
+    "alias: jevision-0-agy",
+  ].join("\n");
+  const dotWithTimerBanner = [
+    "Previous reply",
+    divider,
+    `> ${WAKE_PROMPT}`,
+    divider,
+    "  ● [14:30:10] 1h timer running",
+    divider,
+    "-- INSERT -- ? for shortcuts",
+  ].join("\n");
 
   assert.deepEqual(evaluateWakeScreenSafety(draftScreen), { safe: false, reason: "user_draft_present" });
   assert.deepEqual(evaluateWakeScreenSafety(idleScreen), { safe: true, reason: "idle_empty_prompt" });
   assert.deepEqual(evaluateWakeScreenSafety(unsubmittedDotScreen), { safe: false, reason: "unsubmitted_wake_prompt" });
+  assert.deepEqual(evaluateWakeScreenSafety(idleWithTimerBanner), { safe: true, reason: "idle_empty_prompt" });
+  assert.deepEqual(evaluateScreenSafety(idleWithTimerBanner), { safe: true, reason: "idle_empty_prompt" });
+  assert.deepEqual(evaluateWakeScreenSafety(draftWithTimerBanner), { safe: false, reason: "user_draft_present" });
+  assert.deepEqual(evaluateWakeScreenSafety(dotWithTimerBanner), { safe: false, reason: "unsubmitted_wake_prompt" });
 
   const probeImpl = async () => ({
     ok: true,
@@ -569,19 +602,35 @@ test("triggerHerdrIdleWake blocks when a user draft is present and never appends
   }
 });
 
-test("AgyIntercomRuntime honors noWake, coalesces sends, and lets asks preempt send delay", async () => {
+test("AgyIntercomRuntime honors noWake, coalesces sends, and wakes immediately for blocking asks", async () => {
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6].map((n) => computeWakeBackoffMs(n, true)),
+    [500, 1_000, 2_000, 3_000, 5_000, 5_000],
+  );
+  assert.deepEqual(
+    [1, 2, 3, 4, 5, 6].map((n) => computeWakeBackoffMs(n, false)),
+    [2_000, 4_000, 6_000, 8_000, 30_000, 30_000],
+  );
+
   const { env, cleanup } = makeTempIntercomEnv();
   const wakeCalls = [];
+  const probeCalls = [];
   const rt = new AgyIntercomRuntime(env, {
     enablePresencePoll: false,
     readMainCid: () => null,
-    askWakeDelayMs: 25,
     sendWakeDelayMs: 120,
+    askStaleCheckMs: 25,
+    sendStaleCheckMs: 200,
+    probeTerminalImpl: async () => {
+      probeCalls.push(Date.now());
+      return { ok: true, state: "live", terminalStatus: "idle" };
+    },
     triggerWakeImpl: async () => {
       wakeCalls.push(Date.now());
       return { triggered: true, retryable: false, terminalStatus: "idle" };
     },
   });
+  assert.equal(rt.askWakeDelayMs, 0);
   rt.client.sendMessageReceipt = () => {};
   const from = { id: "peer-1", name: "jevision-2", cwd: "/tmp" };
 
@@ -602,15 +651,37 @@ test("AgyIntercomRuntime honors noWake, coalesces sends, and lets asks preempt s
     assert.ok(wakeCalls[0] - tSend >= 100, `expected coalesced delay >=100ms, got ${wakeCalls[0] - tSend}ms`);
     assert.equal(rt.drainInbox().length, 3);
 
-    // 3. An urgent ask preempts an already-armed slower send wake timer.
+    // 3. An urgent ask preempts an already-armed slower send wake timer immediately (0ms).
     wakeCalls.length = 0;
     const tPreempt = Date.now();
     rt.handleIncomingMessage(from, { id: "m4", content: { text: "normal send" } });
     await new Promise((r) => setTimeout(r, 10));
     rt.handleIncomingMessage(from, { id: "m5", expectsReply: true, content: { text: "urgent ask" } });
-    await new Promise((r) => setTimeout(r, 70));
+    await new Promise((r) => setTimeout(r, 40));
     assert.equal(wakeCalls.length, 1);
-    assert.ok(wakeCalls[0] - tPreempt < 95, `expected ask to preempt send delay, got ${wakeCalls[0] - tPreempt}ms`);
+    assert.ok(wakeCalls[0] - tPreempt < 60, `expected immediate ask preemption, got ${wakeCalls[0] - tPreempt}ms`);
+    rt.drainInbox();
+
+    // 4. An urgent ask arriving during stale "thinking" preempts the slower 200ms probe and wakes immediately.
+    wakeCalls.length = 0;
+    probeCalls.length = 0;
+    rt.setStatus("thinking");
+    const tStale = Date.now();
+    rt.handleIncomingMessage(from, { id: "m6", content: { text: "send while stale thinking" } });
+    await new Promise((r) => setTimeout(r, 10));
+    rt.handleIncomingMessage(from, { id: "m7", expectsReply: true, content: { text: "urgent ask while stale thinking" } });
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(probeCalls.length, 1);
+    assert.equal(wakeCalls.length, 1);
+    assert.ok(wakeCalls[0] - tStale < 120, `expected fast stale-thinking recovery for ask, got ${wakeCalls[0] - tStale}ms`);
+    rt.drainInbox();
+
+    // 5. Cancelling the only wake-pending ask clears any armed wake timer.
+    wakeCalls.length = 0;
+    rt.handleIncomingMessage(from, { id: "m8", content: { text: "send to cancel" } });
+    rt.handleMessageControl({ action: "cancel", messageId: "m8" });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(wakeCalls.length, 0);
   } finally {
     await rt.shutdown();
     cleanup();

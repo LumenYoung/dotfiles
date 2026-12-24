@@ -22,8 +22,20 @@ import { probeHerdrTerminal, triggerHerdrIdleWake } from "./wake.mjs";
 import { getLsConfig, syncConversationTitle } from "./conversation-title.mjs";
 import { recordAgyHerdrResume } from "./herdr-resume.mjs";
 
-const DEFAULT_ASK_WAKE_DELAY_MS = 300;
+const DEFAULT_ASK_WAKE_DELAY_MS = 0;
 const DEFAULT_SEND_WAKE_DELAY_MS = 4_000;
+const DEFAULT_ASK_STALE_CHECK_MS = 300;
+const DEFAULT_SEND_STALE_CHECK_MS = 2_500;
+const ASK_BACKOFF_STEPS_MS = [500, 1_000, 2_000, 3_000];
+const ASK_BACKOFF_MAX_MS = 5_000;
+
+export function computeWakeBackoffMs(attempts, isUrgentAsk = false) {
+  const n = Math.max(1, Math.floor(Number(attempts) || 1));
+  if (isUrgentAsk) {
+    return n <= ASK_BACKOFF_STEPS_MS.length ? ASK_BACKOFF_STEPS_MS[n - 1] : ASK_BACKOFF_MAX_MS;
+  }
+  return n <= 4 ? Math.min(2_000 * n, 10_000) : 30_000;
+}
 
 function parseWakeDelayMs(raw, fallback) {
   if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
@@ -39,16 +51,22 @@ export class AgyIntercomRuntime {
       enablePresencePoll = true,
       readMainCid = readMainConversationId,
       triggerWakeImpl = triggerHerdrIdleWake,
+      probeTerminalImpl = probeHerdrTerminal,
       askWakeDelayMs = DEFAULT_ASK_WAKE_DELAY_MS,
       sendWakeDelayMs = parseWakeDelayMs(env?.AGY_INTERCOM_WAKE_DELAY_MS, DEFAULT_SEND_WAKE_DELAY_MS),
+      askStaleCheckMs = DEFAULT_ASK_STALE_CHECK_MS,
+      sendStaleCheckMs = DEFAULT_SEND_STALE_CHECK_MS,
     } = {},
   ) {
     this.env = env;
     this.fetchImpl = fetchImpl;
     this.readMainCid = readMainCid;
     this.triggerWakeImpl = triggerWakeImpl;
+    this.probeTerminalImpl = probeTerminalImpl;
     this.askWakeDelayMs = askWakeDelayMs;
     this.sendWakeDelayMs = sendWakeDelayMs;
+    this.askStaleCheckMs = askStaleCheckMs;
+    this.sendStaleCheckMs = sendStaleCheckMs;
     this.agyPid = findAgyRootPid();
     this.client = new IntercomBrokerClient();
     this.sessionId = randomUUID();
@@ -72,6 +90,7 @@ export class AgyIntercomRuntime {
     this.wakeTimer = null;
     this.wakeDueAt = null;
     this.staleThinkingTimer = null;
+    this.staleThinkingDueAt = null;
     this.presencePollTimer = null;
     this.wakeAttempts = 0;
     this.lastWake = null;
@@ -309,7 +328,9 @@ export class AgyIntercomRuntime {
     } else if (wantsWake) {
       // If a prior turn aborted without firing Stop, self-heal stale "thinking"
       // status once Herdr confirms the terminal is actually done/idle.
-      this.scheduleStaleThinkingCheck(2_500);
+      this.scheduleStaleThinkingCheck(
+        message.expectsReply ? this.askStaleCheckMs : this.sendStaleCheckMs,
+      );
     }
   }
 
@@ -322,6 +343,10 @@ export class AgyIntercomRuntime {
       this.client.sendMessageReceipt({ messageId: control.messageId, status: receiptStatus, timestamp: Date.now() });
     }
     this.pendingAsks.delete(control.messageId);
+    if (!this.hasWakePendingInbox()) {
+      this.clearWakeTimer();
+      this.wakeAttempts = 0;
+    }
   }
 
   hasWakePendingInbox() {
@@ -363,12 +388,10 @@ export class AgyIntercomRuntime {
       this.lastWake = { ...result, at: Date.now() };
       if (!result.triggered && result.retryable) {
         this.wakeAttempts += 1;
-        // Fast backoff at first (2s, 4s, 6s, 10s), then steady 30s poll while
-        // the session remains idle with wake-pending mail (e.g. until a TUI
-        // modal like /skills or a user draft is cleared).
-        const backoffMs = this.wakeAttempts <= 4
-          ? Math.min(2_000 * this.wakeAttempts, 10_000)
-          : 30_000;
+        // Blocking asks use a tight backoff (0.5s -> 1s -> 2s -> 3s -> 5s cap)
+        // so a transient modal/draft does not stall the caller into timeout;
+        // routine sends back off more gently (2s -> 4s -> 6s -> 8s -> 30s).
+        const backoffMs = computeWakeBackoffMs(this.wakeAttempts, this.hasUrgentAskPendingInbox());
         if (!this.stopped && this.status === "idle" && this.hasWakePendingInbox()) {
           this.scheduleIdleWake(backoffMs);
         }
@@ -379,12 +402,30 @@ export class AgyIntercomRuntime {
     this.wakeTimer.unref?.();
   }
 
-  scheduleStaleThinkingCheck(delayMs = 2_500) {
-    if (this.staleThinkingTimer) return;
+  clearStaleThinkingTimer() {
+    if (this.staleThinkingTimer) {
+      clearTimeout(this.staleThinkingTimer);
+      this.staleThinkingTimer = null;
+    }
+    this.staleThinkingDueAt = null;
+  }
+
+  scheduleStaleThinkingCheck(delayMs = this.sendStaleCheckMs) {
+    const targetAt = Date.now() + delayMs;
+    if (this.staleThinkingTimer) {
+      // Preempt a slower check when an urgent blocking ask arrives.
+      if (this.staleThinkingDueAt !== null && targetAt < this.staleThinkingDueAt) {
+        this.clearStaleThinkingTimer();
+      } else {
+        return;
+      }
+    }
+    this.staleThinkingDueAt = targetAt;
     this.staleThinkingTimer = setTimeout(async () => {
       this.staleThinkingTimer = null;
+      this.staleThinkingDueAt = null;
       if (this.stopped || this.status !== "thinking" || !this.hasWakePendingInbox()) return;
-      const probe = await probeHerdrTerminal(this.env);
+      const probe = await this.probeTerminalImpl(this.env);
       if (this.stopped || this.status !== "thinking" || !this.hasWakePendingInbox()) return;
       if (probe.ok && probe.state === "live" && (probe.terminalStatus === "done" || probe.terminalStatus === "idle")) {
         this.setStatus("idle");
@@ -537,7 +578,7 @@ export class AgyIntercomRuntime {
   async shutdown() {
     this.stopped = true;
     this.clearWakeTimer();
-    if (this.staleThinkingTimer) clearTimeout(this.staleThinkingTimer);
+    this.clearStaleThinkingTimer();
     if (this.presencePollTimer) clearInterval(this.presencePollTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     for (const [msgId, waiter] of this.askWaiters) {
