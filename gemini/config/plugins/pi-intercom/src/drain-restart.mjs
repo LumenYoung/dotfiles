@@ -283,7 +283,9 @@ function printHelp() {
     [
       "Usage: agy-drain-restart [options]",
       "       pi-drain-reload [options]",
+      "       pi-drain-restart [options]",
       "       agent-drain-reload [options]",
+      "       agent-drain-restart [options]",
       "",
       "Snapshot currently running Herdr `agy` and/or `pi` panes, wait until each one is",
       "idle with an empty prompt, and safely reload or restart it:",
@@ -330,7 +332,7 @@ async function hcGet(addr, env) {
 }
 
 async function hcRead(addr, lines, env) {
-  const res = await runCommand("hc", ["read", addr, "--lines", String(lines)], getHcEnv(env), 3_000);
+  const res = await runCommand("hc", ["read", addr, "--lines", String(lines)], getHcEnv(env), 5_000);
   return res.ok ? res.stdout : null;
 }
 
@@ -417,8 +419,12 @@ async function snapshotTargets(opts, env) {
     }
 
     const piResolved = resolvePiRestartCommand({ terminalId: t.address, fgPid, env });
-    const screen = await hcRead(t.address, 10, env);
-    base.alias = piResolved?.alias || extractPiFooterAlias(screen) || null;
+    let piAlias = piResolved?.alias || null;
+    if (!piAlias) {
+      const screen = await hcRead(t.address, 10, env);
+      piAlias = extractPiFooterAlias(screen) || null;
+    }
+    base.alias = piAlias;
 
     if (opts.piMode === "restart") {
       if (fgPid === rootPid) {
